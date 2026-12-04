@@ -1,0 +1,165 @@
+# ==============================================================================
+#  00_config.R  —  Layihənin mərkəzi konfiqurasiyası
+# ------------------------------------------------------------------------------
+#  Bütün sabitlər, yollar, rəng palitrası və mətn lüğətləri burada saxlanılır ki,
+#  kodun qalan hissəsində "sehrli rəqəm" (magic number) olmasın.
+# ==============================================================================
+
+suppressPackageStartupMessages({
+  library(data.table)
+})
+
+# ---- Yollar ------------------------------------------------------------------
+CFG <- list(
+  raw_file   = "fp_final.csv.gz",      # 10 mln sətirlik xam tranzaksiya faylı
+  out_dir    = "output",
+  app_data   = file.path("output", "app_data.rds"),   # Shiny-nin oxuduğu yüngül fayl
+  cache_dir  = file.path("output", "cache")
+)
+
+# ---- Analitik parametrlər ----------------------------------------------------
+# Bu dəyərlər "sehrli rəqəm" deyil: hər birinin statistik və ya biznes əsası var.
+PAR <- list(
+  # Çoxölçülü gün anomaliyası: xi-kvadrat kvantili (robust Mahalanobis üçün)
+  day_mcd_quantile    = 0.975,
+
+  # Gün "etibarlı" sayılması üçün minimum örtük (coverage) nisbəti.
+  # Median-polish ilə hesablanan gün effektinin etibarlı günlərin medianına nisbəti.
+  min_coverage        = 0.55,
+
+  # Məhsul qiymət anomaliyası: robust z (MAD əsaslı) həddi və minimum müşahidə sayı
+  price_z_cut         = 3.5,
+  price_min_obs       = 30,
+
+  # İzolyasiya meşəsi (Isolation Forest) parametrləri
+  iforest_ntrees      = 150,
+  iforest_sample      = 256,   # hər ağac üçün alt-nümunə (Liu et al. 2008 tövsiyəsi)
+  iforest_flag_q      = 0.99,  # yuxarı 1% mağaza şübhəli kimi işarələnir
+
+  # Mağaza seqmentasiyası: sınanacaq klaster sayı aralığı
+  kmeans_k_range      = 3:7,
+
+  # Proqnoz: üfüq və backtest parametrləri
+  fc_max_h            = 14,    # maksimum neçə gün irəli
+  fc_min_train        = 12,    # backtest üçün minimum təlim günü
+  fc_backtest_h       = 7,     # backtest-də qiymətləndirilən üfüq
+
+  # Hipotez testləri: FDR həddi və praktiki effekt həddi (Cliff's delta)
+  fdr_alpha           = 0.05,
+  min_effect_delta    = 0.10,  # |delta| < 0.10 -> praktiki əhəmiyyəti yoxdur
+
+  # "Məbləğ miqdar kimi yazılıb" konvensiyasını tanımaq üçün
+  amt_as_qnt_price_hi = 1.05,  # vahid qiymət ~1 AZN
+  amt_as_qnt_min_qnt  = 500    # və miqdar qeyri-real böyükdür
+)
+
+# ---- Rəng palitrası ----------------------------------------------------------
+# Açıq, peşəkar, korporativ palitra. Dalton (rəng korluğu) üçün də oxunaqlıdır.
+PAL <- list(
+  # Çərçivə (tünd) — naviqasiya, yan panel, səhifə fonu
+  shell    = "#111C2B",
+  shell2   = "#1A2738",
+  shline   = "#2A3B52",
+  shink    = "#E8EEF6",
+  shmuted  = "#93A6BD",
+
+  # Kart və qrafiklər (işıqlı)
+  card     = "#FFFFFF",
+  bg       = "#F4F7FA",
+  line     = "#E3E9F0",
+  grid     = "#EDF1F6",
+  ink      = "#16293F",
+  slate    = "#55697F",
+  muted    = "#8296AC",
+
+  primary  = "#1F6FB8",
+  primary2 = "#4D9BE0",
+  teal     = "#0E8C7D",
+  amber    = "#D08705",
+  red      = "#CE3B32",
+  purple   = "#7152B0",
+  grey     = "#9AA9BA",
+  ink2     = "#33475E"
+)
+
+# Qrafiklərdə seriyaları ayırmaq üçün rənglər (işıqlı fonda oxunaqlı)
+PAL_SERIES <- c("#1F6FB8", "#0E8C7D", "#D08705", "#7152B0",
+                "#CE3B32", "#3FA7D6", "#5BA87C", "#B3671A")
+
+# Ciddilik səviyyəsinin rəngi
+SEV_COL <- c("kritik" = PAL$red, "yüksək" = "#D9611C",
+             "orta" = PAL$amber, "aşağı" = PAL$teal, "məlumat" = PAL$slate)
+
+# ---- Dil / etiket lüğətləri --------------------------------------------------
+GUN_AD <- c("Bazar ertəsi", "Çərşənbə axşamı", "Çərşənbə",
+            "Cümə axşamı", "Cümə", "Şənbə", "Bazar")
+
+# ISO gün nömrəsindən (1=B.e.) Azərbaycan dilində gün adına
+gun_adi <- function(d) GUN_AD[as.integer(format(as.Date(d), "%u"))]
+
+# Gün tipinin insan dilində izahı (anomaliya təsnifatı)
+GUN_TIP <- c(
+  normal        = "Normal",
+  backlog       = "Toplu yükləmə (backlog)",
+  kesinti       = "Məlumat axını kəsintisi",
+  qismi         = "Qismən ötürülmə",
+  bos           = "Heç bir qeyd yoxdur",
+  kenar         = "Çoxölçülü kənarlaşma"
+)
+
+# ---- Kiçik köməkçi funksiyalar ----------------------------------------------
+
+#' Rəqəmi 1 234 567 formatında göstərir
+fmt_n <- function(x, digits = 0) {
+  ifelse(is.na(x), "–",
+         formatC(round(x, digits), format = "f", digits = digits,
+                 big.mark = " ", decimal.mark = ","))
+}
+
+#' Böyük rəqəmi qısaldır: 1.2 mln, 340 min
+fmt_qisa <- function(x) {
+  ifelse(is.na(x), "–",
+         ifelse(abs(x) >= 1e6, sprintf("%.1f mln", x / 1e6),
+                ifelse(abs(x) >= 1e3, sprintf("%.0f min", x / 1e3),
+                       sprintf("%.0f", x))))
+}
+
+#' Faiz formatı
+fmt_faiz <- function(x, digits = 1) {
+  ifelse(is.na(x), "–", sprintf(paste0("%.", digits, "f%%"), 100 * x))
+}
+
+#' Median mütləq kənarlaşma əsaslı robust z-skor.
+#' Klassik z-skordan fərqi: ortanı və standart kənarlaşmanı anomaliyaların
+#' özü pozmur, ona görə kənar dəyərləri daha dəqiq tapır.
+robust_z <- function(x) {
+  m <- stats::median(x, na.rm = TRUE)
+  s <- stats::mad(x, center = m, na.rm = TRUE)
+  if (!is.finite(s) || s < 1e-9) s <- stats::sd(x, na.rm = TRUE)
+  if (!is.finite(s) || s < 1e-9) return(rep(0, length(x)))
+  (x - m) / s
+}
+
+#' Sıfıra bölünməyə qarşı təhlükəsiz bölmə
+safe_div <- function(a, b, alt = 0) ifelse(is.finite(b) & b != 0, a / b, alt)
+
+#' Herfindahl-Hirschman indeksi: payların cəmlənmiş kvadratı.
+#' 1-ə yaxın = bir neçə elementdə cəmlənmə, 0-a yaxın = bərabər paylanma.
+hhi <- function(v) {
+  v <- v[is.finite(v) & v > 0]
+  if (!length(v)) return(NA_real_)
+  p <- v / sum(v)
+  sum(p^2)
+}
+
+#' Mətni qrafik oxunda qısaldır
+qisalt <- function(x, n = 34) {
+  x <- as.character(x)
+  ifelse(nchar(x) > n, paste0(substr(x, 1, n - 2), "…"), x)
+}
+
+#' Addım-addım log (pipeline işləyərkən nə baş verdiyini göstərir)
+log_addim <- function(...) {
+  cat(sprintf("[%s] ", format(Sys.time(), "%H:%M:%S")), ..., "\n", sep = "")
+  utils::flush.console()
+}

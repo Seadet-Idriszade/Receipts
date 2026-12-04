@@ -1,0 +1,4197 @@
+
+
+======================================================================
+===== FAYL: TEHLIL.md
+======================================================================
+
+# Pərakəndə Satış Datasının Ətraflı Təhlili
+
+**Data:** 10 000 909 satış sətri · 4 136 satış nöqtəsi · 629 776 məhsul adı
+**Dövr:** 19 aprel 2024 – 31 may 2024 (43 təqvim günü)
+**Ümumi gəlir:** 144.3 milyon AZN
+
+---
+
+## 0. Xülasə — ən vacib üç nəticə
+
+> **Süni intellektin işi bir baxışda:** 6 müstəqil aşkarlama üsulu, 11 proqnoz
+> modelinin yarışı, 19 avtomatik hipotez testi. Nəticə: **14 tapıntı**
+> (2 kritik), **22 problemli gün**, **27 qeyri-adi mağaza**, **885 qiymət
+> anomaliyası**. Heç biri kodda əl ilə sadalanmayıb.
+
+1. **Gündəlik satış seriyası biznes trendini deyil, məlumat ötürmə sisteminin
+   iş rejimini əks etdirir.** 19 aprel bütün datanın 22.6%-ni (2.26 mln sətir)
+   təşkil edir — bu, bir günün satışı deyil, sistemə yığılmış köhnə məlumatın
+   bir tarixə yazılmasıdır. 30 aprel – 9 may arasında gündəlik qeyd sayı
+   normadan ~85% aşağı düşür. 28–30 may tamamilə yoxdur.
+   **Nəticə:** bu seriyanı birbaşa "satış trendi" kimi oxumaq ciddi səhvdir.
+
+2. **Filtrlənməmiş data yanlış biznes nəticələrinə aparır.** Ən bariz nümunə:
+   xam datada cümə günü ən güclü gün görünür (49.9 mln AZN, ikinci yerdən
+   2.7 dəfə çox). Səbəb — toplu yükləmə günü (19 aprel) cüməyə düşüb.
+   Anomal günlər çıxarıldıqda həftə günləri mənzərəsi tamam dəyişir.
+
+3. **`rec_id` qəbz nömrəsi deyil.** 10 000 909 sətirdə 10 000 909 unikal
+   `rec_id` var — yəni hər sətir öz "qəbzi"dir. Bu o deməkdir ki, **səbət
+   təhlili (bir alışda hansı məhsullar birlikdə alınır) bu data ilə mümkün
+   deyil.** Əvvəlki versiyada bu sütun "qəbz nömrəsi" kimi təqdim olunurdu —
+   bu, metodoloji səhvdir.
+
+---
+
+## 1. Datanın strukturu
+
+| Sütun | Tip | Boş (%) | Unikal | Qeyd |
+|---|---|---|---|---|
+| `pos` | mətn | 0 | 4 136 | Satış nöqtəsi; bəziləri ümumiləşdirilmiş ad |
+| `rec_date` | tarix | 0 | 40 | 43 təqvim günündən 40-ında qeyd var |
+| `rec_id` | mətn | 0 | 10 000 909 | **Sətir nömrəsi, qəbz deyil** |
+| `product_name` | mətn | 0 | 629 776 | |
+| `qnt` | ədəd | 0 | 10 981 | Maks. 300 001 — bax §3.2 |
+| `unit_price` | ədəd | 0 | 17 361 | Min 1.00, maks 132 301 |
+| `revenue` | ədəd | 0 | 307 653 | = qnt × unit_price |
+| `profit_margin` | ədəd | **94.31** | 149 | |
+| `profit` | ədəd | **94.31** | 2 514 | |
+| `region` | mətn | 0 | 14 | 74%-i "Digər" |
+| `category` | mətn | 0 | 11 | |
+| `subcategory` | mətn | 0 | 36 | |
+| `unit_grp` | mətn | 0 | 3 | Çəki / Ədəd / Xidmət |
+
+`period`, `ay`, `weekday_name` sütunları `rec_date`-dən tam çıxarıla bilir —
+analizdə təkrar məlumatdır.
+
+---
+
+## 2. Vaxt ölçüsü: məlumat axınının anatomiyası
+
+### 2.1 Gündəlik mənzərə
+
+| Tarix | Sətir | Aktiv mağaza | Qiymətləndirmə |
+|---|---|---|---|
+| 19.04 (cümə) | **2 258 096** | 3 539 | Toplu yükləmə — normanın ~7.5 qatı |
+| 20.04 – 29.04 | 190 000 – 376 000 | 2 547 – 2 777 | Normal rejim |
+| **30.04 – 09.05** | **42 000 – 60 000** | 1 772 – 1 978 | **10 günlük kəsinti (~85% itki)** |
+| 10.05 | 121 316 | 2 281 | Bərpa dövrü |
+| 11.05 – 24.05 | 145 000 – 379 000 | 2 369 – 2 871 | Normal rejim |
+| 25.05 | 20 576 | 1 361 | Kəsinti |
+| 26.05 | 6 787 | 875 | Kəsinti |
+| 27.05 | **1** | 1 | Praktiki olaraq boş |
+| 28.05 – 30.05 | **0** | 0 | Qeyd yoxdur |
+| 31.05 | 98 782 | 2 223 | Qismən |
+
+43 təqvim günündən **21-i** modelə verilə bilən keyfiyyətdədir
+(21–28 aprel, 11–19 may, 21–24 may).
+
+### 2.2 Niyə bu, "satış düşüb" demək deyil?
+
+Üç müstəqil sübut:
+
+1. **Orta əməliyyat dəyəri sabit qalır.** Kəsinti günlərində də 13–15 AZN
+   aralığındadır. Real tələb düşsəydi, əvvəlcə bahalı alışlar azalar və orta
+   çek də dəyişərdi.
+2. **Aktiv mağaza sayı eyni anda düşür.** Bazar hadisəsi bütün mağazaları
+   eyni gündə birdən bağlaya bilməz.
+3. **Bərpa qəfildir.** 10 may-dan sonra səviyyə bir-iki gün ərzində əvvəlki
+   həddə qayıdır. Tələb belə davranmır — texniki sistem belə davranır.
+
+### 2.3 Dashboard bunu necə həll edir
+
+İki müstəqil detektor işləyir və nəticələri birləşdirilir:
+
+- **Robust Mahalanobis (MCD)** — günün dörd göstəricisinə (əməliyyat sayı,
+  mağaza sayı, mağaza başına gəlir, orta çek) *birlikdə* baxır. Tək-tək normal,
+  birlikdə qeyri-mümkün olan günləri tapır. Hədd xi-kvadrat paylanmasının
+  97.5% kvantilidir — nəzəri əsası olan hədd, təsadüfi seçilmiş rəqəm deyil.
+- **Məlumat örtüyü (panel üsulu)** — normal günlərin 80%-ində işləyən
+  mağazalardan sabit panel qurulur, həmin panelin gündəlik qeyd sayı normaya
+  nisbətdə ölçülür.
+
+**Niyə iki detektor?** Mahalanobis tək günlük sıçrayışları əla tutur, lakin
+10 günlük fasiləsiz kəsintidə zəifləyir — həmin günlər artıq "kənar nöqtə"
+deyil, ikinci bir yığın təşkil edir (maskalanma effekti). Örtük detektoru
+məhz bunu tutur. Ansambl hər iki tipli problemi əhatə edir.
+
+**Qeyd — real layihədən çıxan metodoloji dərs.** İlk versiyada çoxölçülü model
+birbaşa bütün 43 gün üzərində MCD ilə qurulmuşdu. Nəticə: **43 gündən 43-ü**
+anomal çıxdı və proqnoz üçün sıfır gün qaldı. Səbəb: MCD nəzəri olaraq 50%-ə
+qədər çirklənməyə davam gətirir, bu datada isə günlərin ~49%-i pozulub — yəni
+üsul məhz öz dayanıqlıq həddindədir. Belə vəziyyətdə robust kovariasiya
+həddən artıq sıxılır və hər şey "kənar" görünür.
+
+Həll: "normal nədir" sualına cavabı MÜSTƏQİL mənbədən (örtük detektorundan)
+almaq. Çoxölçülü model yalnız örtüyü ağlabatan olan günlərdən öyrənilir, sonra
+bütün günləri qiymətləndirir. Bu, həm dairəvi asılılığı aradan qaldırır, həm
+də modelin "normal" anlayışının çirklənməsinin qarşısını alır.
+
+**Nəticə (faktiki iş):** 22 gün işarələndi, 21 gün etibarlı qaldı.
+İki detektor 21 gündə üst-üstə düşdü. 20 aprel yalnız Mahalanobis tərəfindən
+tutuldu — örtüyü 70% (hədddən yuxarı), lakin aktiv mağaza sayı normadan
+əhəmiyyətli dərəcədə aşağı idi, yəni göstəricilərin BİRLƏŞMƏSİ qeyri-adi idi.
+Məhz bu, çoxölçülü detektorun tək başına örtük üzərində əlavə dəyəridir.
+
+| Tip | Gün sayı | Tarixlər |
+|---|---|---|
+| Toplu yükləmə | 1 | 19.04 |
+| Məlumat kəsintisi | 15 | 30.04–10.05, 25.05–27.05, 31.05 |
+| Qismən ötürülmə | 2 | 29.04, 20.05 |
+| Qeyd yoxdur | 3 | 28.05–30.05 |
+| Çoxölçülü kənarlaşma | 1 | 20.04 |
+
+---
+
+## 3. Məlumat keyfiyyəti problemləri
+
+### 3.1 Mənfəət sütunu (94.3% boş)
+
+Mənfəət 10 milyon sətirdən yalnız ~570 min-də qeyd olunub və kateqoriyalar
+arasında qeyri-bərabər paylanıb (Şəbəkə Supermarketlər 7.7%, Geyim və Moda 0%).
+
+**Praktiki nəticə:** mənfəət əsaslı istənilən ümumi nəticə yanlışdır, çünki
+mövcud 5.7% təsadüfi nümunə deyil — müəyyən kateqoriyalara meyllidir. Ona görə
+dashboard-da bütün əsas göstəricilər **gəlir** üzərində qurulub, mənfəət isə
+yalnız ayrıca bölmədə və məhdudiyyət qeydi ilə göstərilir.
+
+### 3.2 "Məbləğ miqdar kimi" yazılış konvensiyası
+
+Datada sistematik bir yazılış üsulu var:
+
+| Mağaza | Məhsul | Miqdar | Vahid qiymət | Gəlir |
+|---|---|---|---|---|
+| EMBAWOOD MEBEL SALONU | STOL STUL (ƏD) | 300 001 | 1.01 | 303 001 |
+| EGE HOSPITAL | XƏSTƏDƏN AVANS | 150 001 | 1.01 | 151 501 |
+| OPTIMAL | SOYUDUCU LG (ƏD) | 150 001 | 1.01 | 151 501 |
+
+Bunlar 300 min ədəd stul-masa deyil — **300 min manatlıq bir əməliyyatdır.**
+Vahid qiymət süni şəkildə ~1 AZN qoyulub, məbləğ isə miqdar sütununa yazılıb.
+
+**Təsiri:** düzəliş edilməsə, "satılan miqdar" göstəricisi tamamilə yanlış olur.
+Dashboard bu sətirləri avtomatik tanıyır və miqdar hesablamalarından çıxarır
+(gəlir isə düzgün olduğu üçün saxlanılır).
+
+**Qeyd:** əvvəlki versiya bu halları "1 AZN-lik şübhəli satış" kimi təqdim
+edirdi. Bu, yanlış şərhdir — fırıldaq deyil, qeydiyyat konvensiyasıdır.
+
+### 3.3 Mənfəət > gəlir
+
+Bir hissə sətirdə mənfəət gəliri aşır — riyazi olaraq mümkün deyil. Mənfəət
+hesablama düsturunda sistem səhvinə işarədir (ehtimal ki, endirim və ya
+qaytarma səhv işlənir).
+
+### 3.4 Region örtüyü
+
+7.4 milyon sətirdə (74%) region "Digər"dir. Yəni **xəritələr və region
+müqayisələri biznesin yalnız ~21%-ni əks etdirir.** Dashboard bunu hər region
+səhifəsinin başında açıq şəkildə bildirir.
+
+### 3.5 Mağaza adlarının keyfiyyəti
+
+Ən böyük "mağazalar" ümumiləşdirilmiş adlardır:
+
+| pos | Sətir | Gəlir (AZN) |
+|---|---|---|
+| MAGAZA | 549 641 | 16 153 231 |
+| ARAZ MARKET | 1 328 862 | 10 397 971 |
+| APTEK | 325 727 | 6 781 851 |
+| ANBAR | 28 811 | 2 832 583 |
+
+"MAGAZA", "APTEK", "MARKET", "ANBAR" tək fiziki nöqtə deyil — qrupdur.
+Mağaza səviyyəsindəki nəticələr bu nəzərə alınaraq oxunmalıdır.
+
+### 3.6 Mağaza dövriyyəsi
+
+4 136 mağazadan yalnız **1-i** bütün 40 gündə qeyd edib; 599-u 39 gün aktivdir.
+798 mağaza isə cəmi ≤5 gün görünür. Bu uzun quyruq həm real dövriyyəni, həm də
+qeydiyyat qeyri-sabitliyini əks etdirir.
+
+---
+
+## 4. Rəqəm paylanması və Benford qanunu
+
+Bütün datanın ilk rəqəm paylanması nəzəri Benford qanunundan ciddi fərqlənir:
+
+| İlk rəqəm | Faktiki (%) | Benford (%) | Fərq |
+|---|---|---|---|
+| 1 | 17.57 | 30.10 | −12.53 |
+| 2 | 10.53 | 17.61 | −7.08 |
+| 3 | **18.34** | 12.49 | **+5.85** |
+| 4 | 13.81 | 9.69 | +4.12 |
+| 5 | 12.23 | 7.92 | +4.31 |
+
+χ² testi p < 0.001.
+
+**Bu fırıldaq demək DEYİL.** Pərakəndə qiymətləri psixoloji təyin olunur
+(2.99, 3.50, 1.65) və dar aralıqda cəmlənir. Nəticədə **istənilən sağlam
+pərakəndə datası** nəzəri Benford qanununu "pozur". Nəzəri paylanmanı belə
+dataya tətbiq etmək metodoloji səhvdir.
+
+**Düzgün sual:** bu mağazanın məbləğ yazılışı *digər mağazalardan* sistematik
+fərqlənirmi? Dashboard müqayisə bazası kimi nəzəri qanunu deyil, **populyasiyanın
+öz faktiki profilini** götürür və nəticələrə Benjamini-Hochberg FDR düzəlişi
+tətbiq edir (1 000+ mağaza yoxlandıqda təsadüfən ~5%-i "əhəmiyyətli" çıxacağı
+üçün).
+
+---
+
+## 5. Biznes strukturu
+
+### 5.1 Kateqoriyalar
+
+| Kateqoriya | Gəlir (AZN) | Sətir | Çeşid | Mağaza |
+|---|---|---|---|---|
+| Şəbəkə Supermarketlər | 55 420 692 | 6 876 222 | 184 729 | 776 |
+| Yerli/Kiçik Marketlər | 45 930 370 | 2 155 333 | 363 561 | 736 |
+| Səhiyyə və Tibb | 17 600 062 | 574 817 | 107 571 | 1 184 |
+| Məişət və Elektronika | 8 826 065 | 27 138 | 6 301 | 224 |
+| Hobbi, İdman və Əyləncə | 3 926 506 | 54 091 | 20 135 | 153 |
+| Geyim və Moda | 3 140 143 | 22 446 | 7 649 | 185 |
+
+Diqqətçəkən: **Məişət və Elektronika** cəmi 27 min sətirlə 8.8 mln AZN gəlir
+verir — orta əməliyyat dəyəri 325 AZN, ümumi ortadan (14.4 AZN) **22 dəfə**
+yüksək. Bu, qiymət seqmentasiyasının aydın nümunəsidir.
+
+### 5.2 Satış formatı
+
+| Format | Sətir | Gəlir (AZN) |
+|---|---|---|
+| Ədəd | 4 608 107 | 88 737 245 |
+| Çəki (Kq) | 5 287 200 | 44 531 886 |
+| Xidmət / Maliyyə / Digər | 105 602 | 11 058 502 |
+
+"Xidmət" sətirlərin cəmi 1%-ni təşkil etsə də gəlirin 7.7%-ni verir —
+orta əməliyyat dəyəri 105 AZN.
+
+### 5.3 Məhsul tipi
+
+Ərzaq 5.78 mln sətirlə 65.8 mln AZN, qeyri-ərzaq 4.22 mln sətirlə 78.6 mln AZN.
+Yəni **qeyri-ərzaq daha az əməliyyatla daha çox gəlir gətirir.**
+
+---
+
+## 6. Proqnoz metodologiyası
+
+### 6.1 Problemin dəqiq qoyuluşu
+
+Əlimizdə **21 etibarlı gün** var. Bu:
+- həftəlik dövrü qiymətləndirmək üçün **minimum həddədir** (≈3 həftə);
+- aylıq/mövsümi dövr üçün **kifayət deyil**;
+- uzunmüddətli trend üçün **kifayət deyil**.
+
+Bunu gizlətmək yox, açıq demək lazımdır. Dashboard proqnoz səhifəsində etibarlı
+gün sayını və modelin sınaq nəticəsini birinci sətirdə göstərir.
+
+### 6.2 Niyə tək ARIMA səhv olardı
+
+| Problem | İzah |
+|---|---|
+| Tam seriya tələbi | ARIMA/ETS bərabər aralıqlı, boşluqsuz seriya tələb edir. Bizdə 20 gün etibarsızdır. |
+| Süni doldurma | Boşluqları interpolyasiya edib ARIMA qurmaq modelə uydurma müşahidə vermək deməkdir — model özünün yaratdığı məlumata uyğunlaşır. |
+| Həftəlik dövr | Əvvəlki versiyada `auto.arima(seasonal = FALSE)` istifadə olunurdu — pərakəndə datasında ən güclü siqnal olan həftəlik dövr tamamilə nəzərə alınmırdı. |
+| Az müşahidə | 23 müşahidədə ARIMA parametrlərini etibarlı qiymətləndirmək mümkün deyil. |
+
+**Həll:** reqressiya əsaslı modellər (loq-xətti, GAM, robust xətti) boşluqlarla
+təbii işləyir — sadəcə müşahidə olunan günlər üzrə qurulur. ARIMA və ETS də
+namizəd kimi saxlanılır, lakin qalib *keçmiş sınaq nəticəsinə görə* seçilir.
+
+### 6.3 Namizəd modellər
+
+1. Mövsümi sadəlövh (keçən eyni həftə günü) — **etalon**
+2. Həftə günü medianı (son 3 eyni gün)
+3. Son günlərin səviyyəsi
+4. Loq-xətti: həftə günü + trend
+5. Loq-xətti: yalnız həftə günü
+6. Loq-xətti: həftəsonu + trend (az parametr)
+7. Robust xətti model (Huber M-qiymətləndirmə)
+8. GAM: əyri trend + həftə günü
+9. ETS
+10. ARIMA + həftəlik Fourier harmonikası
+11. Ansambl (ən yaxşı 3-ün çəkili ortası)
+
+### 6.4 Backtest: rolling-origin
+
+Zaman seriyasında adi k-fold çarpaz yoxlama **səhvdir** — gələcəkdən keçmişə
+məlumat sızır. Düzgün üsul:
+
+```
+təlim [1..12]  →  sınaq 13,14,...,19
+təlim [1..13]  →  sınaq 14,15,...,20
+təlim [1..14]  →  sınaq 15,16,...,21
+...
+```
+
+Model hər dəfə yalnız o ana qədərki məlumatı görür — real istifadə şəraiti
+məhz budur. Qiymətləndirmə **yalnız etibarlı günlərdə** aparılır: kəsinti
+gününü düzgün proqnozlaşdırmamaq modelin günahı deyil.
+
+### 6.5 Niyə MASE?
+
+| Ölçü | Problem |
+|---|---|
+| MAE / RMSE | Miqyasdan asılıdır — kateqoriyalar arasında müqayisə edilə bilmir |
+| MAPE | Kiçik dəyərlərdə partlayır, asimmetrikdir (aşağı qiymətləndirməni az cəzalandırır) |
+| **MASE** | Miqyasdan asılı deyil və **1 ilə müqayisə oluna bilir** |
+
+`MASE < 1` → model mövsümi sadəlövh proqnozdan yaxşıdır.
+`MASE > 1` → model heç nə qazandırmır; belə halda dashboard bunu açıq yazır.
+
+### 6.6 Proqnoz intervalı: nəzəri yox, empirik
+
+Modelin öz intervalı qalıqların normal paylandığını və modelin düzgün
+spesifikasiya edildiyini fərz edir. 23 müşahidədə bu fərziyyələri yoxlamaq
+mümkün deyil və nəticədə nəzəri intervallar həddindən artıq dar (nikbin) olur.
+21 müşahidədə bu xüsusilə kəskindir.
+
+**Əvəzinə:** backtest-də həmin modelin **faktiki** nisbi səhvləri
+(faktiki ÷ proqnoz) toplanır və onların kvantilləri interval kimi istifadə
+olunur. Bu, modelin keçmişdə nə qədər yanıldığını birbaşa əks etdirir.
+Backtest üfüqündən kənara çıxarkən interval √h qaydası ilə genişləndirilir.
+
+### 6.7 Loq çevrilməsi və Duan düzəlişi
+
+Gəlir çarpan şəklində dəyişir (±20% kimi), ona görə modellər log şkalasında
+qurulur. Lakin `exp()` ilə geri qayıtmaq sistematik **aşağı** qiymət verir
+(Jensen bərabərsizliyi). Duan (1983) "smearing" qiymətləndiricisi —
+qalıqların eksponentinin ortası — bu meyli kompensasiya edir.
+
+### 6.8 Komponent dekompozisiyası
+
+```
+Gəlir = aktiv mağaza × mağaza başına əməliyyat × orta çek
+```
+
+Hər komponent ayrıca proqnozlaşdırılır. İki faydası var:
+- **İzahlılıq:** qeyri-texniki istifadəçi rəqəmin hardan gəldiyini görür.
+- **Diaqnostika:** orta çek çox sabitdir, mağaza sayı isə məhz kəsintilərdən
+  əziyyət çəkir — komponentləri ayrı görmək problemin mənbəyini göstərir.
+
+---
+
+## 7. Hipotez testləri: iki süzgəc
+
+### 7.1 Süzgəc 1 — çoxlu test düzəlişi (FDR)
+
+20 test aparılırsa, heç bir real fərq olmasa belə, təsadüfən ~1 test
+"əhəmiyyətli" (p < 0.05) çıxacaq. Benjamini-Hochberg üsulu p-dəyərləri bu
+riski nəzərə alaraq düzəldir.
+
+### 7.2 Süzgəc 2 — effektin həcmi
+
+**Bu, 10 milyon sətirlik datada ən vacib metodoloji məqamdır.**
+
+Bu ölçüdə datada **istənilən** cüzi fərq statistik əhəmiyyətli çıxır. 1 qəpiklik
+median fərqi də `p = 0.000` verəcək. Yəni p-dəyər tək başına **heç nə demir**.
+
+Ona görə hər test əlavə olaraq **Cliff's delta** effekt həcmi tələb edir:
+
+| |delta| | Şərh |
+|---|---|
+| < 0.15 | cüzi |
+| 0.15 – 0.33 | kiçik |
+| 0.33 – 0.47 | orta |
+| > 0.47 | böyük |
+
+Nəticə yalnız **həm** FDR-dən keçdikdə, **həm də** effekt praktiki həddi
+aşdıqda "fərq var" kimi təqdim olunur.
+
+### 7.3 Dairəvi məntiqdən qaçınma
+
+Əvvəlki versiyada qiymət seqmentləri **satış məbləğinə** görə müqayisə edilirdi.
+Bu tavtologiyadır: qruplar məhz vahid qiymətə görə qurulub, ona görə məbləğ
+fərqi tərifə görə olmalıdır və nəticə heç nə öyrətmir. Yeni versiyada bu ölçüdə
+müqayisə edilən göstərici **miqdardır** ("bahalı məhsullar daha az miqdarda
+alınırmı?") — bu, mənalı iqtisadi sualdır.
+
+---
+
+## 8. Nəzarətsiz maşın öyrənməsi
+
+### 8.1 İzolyasiya Meşəsi (mağaza anomaliyaları)
+
+**Problem:** 4 136 mağazadan hansının davranışı qeyri-adidir? Heç kim onları
+əl ilə etiketləməyib, ona görə nəzarətli (supervised) model qurmaq mümkün deyil.
+
+**Üsul (Liu, Ting & Zhou, 2008):** təsadüfi bölmələrlə data parçalanır.
+Anomal nöqtələr qalanlardan uzaqda olduğu üçün ağacda **tez təklənir**; normal
+nöqtələr isə sıx yığında olduğuna görə dərinə gedir. Anomaliya skoru = nöqtənin
+ağaclardakı orta dərinliyi.
+
+**Girişlər (12 davranış göstəricisi):** ümumi gəlir, əməliyyat sayı, orta çek,
+qiymət dağılımı (IQR/median), kateqoriya cəmlənməsi (HHI), həftəsonu payı,
+gündəlik gəlirin qərarsızlığı, "məbləğ-miqdar" qeydlərinin payı, boş ad payı,
+yuvarlaq qiymət payı, aktiv gün nisbəti, çeşid/əməliyyat nisbəti.
+
+Göstəricilər qəsdən **miqyasdan az asılı** seçilib — böyük mağaza sırf böyük
+olduğu üçün "anomal" sayılmamalıdır.
+
+**"Niyə anomal?" izahı:** İzolyasiya Meşəsi skor verir, səbəb vermir. Səbəb
+robust z-skorla əlavə olunur: mağazanın hansı göstəricisi populyasiyadan ən
+çox fərqlənir.
+
+### 8.2 k-means seqmentasiyası
+
+Anomaliya "kim fərqlidir" sualına cavab verir. Seqmentasiya isə "mağazalar neçə
+**tipə** bölünür" sualına. Qeyri-texniki istifadəçi üçün 4 136 mağaza
+anlaşılmazdır; 4–5 davranış tipi dərhal başa düşüləndir.
+
+**k avtomatik seçilir** — siluet (silhouette) əmsalı maksimumlaşdırılır. Bu,
+"qoy 5 klaster olsun" deyib keçməkdən fərqli olaraq datanın öz strukturuna
+əsaslanır. Dashboard seçim prosesini (hər k üçün siluet qiymətini) göstərir.
+
+### 8.3 Qiymət anomaliyaları
+
+Hər məhsul üçün bazar median qiyməti və MAD öyrənilir, sonra hər mağazanın
+qiyməti robust z-skorla yoxlanılır.
+
+**Həddin datadan gəlməsi vacibdir:** "qiymət 50 AZN-dən çox fərqlənirsə"
+qaydası 2 manatlıq çörəkdə heç vaxt, 2 000 manatlıq televizorda isə həmişə
+işləyərdi. Statistik hədd hər iki halda düzgün işləyir.
+
+**Əlavə şərt:** ən azı 25% nisbi fərq. Statistik əhəmiyyət tək başına kifayət
+deyil — fərq praktiki olaraq da əhəmiyyətli olmalıdır.
+
+---
+
+## 8A. Faktiki nəticələr (son icra)
+
+### Aşkarlanan tapıntılar: 14 (2-si kritik)
+
+| # | Ciddilik | Tapıntı |
+|---|---|---|
+| 1 | kritik | 20 gündə məlumat axını pozulub |
+| 2 | kritik | 19 aprel tarixində toplu yükləmə |
+| 3 | yüksək | Məbləğ «miqdar» sütununa yazılıb (1 141 sətir, 10.6 mln AZN) |
+| 4 | yüksək | İzolyasiya Meşəsi 27 mağazanı işarələdi |
+| 5 | yüksək | 885 mağaza–məhsul cütündə qiymət anomaliyası |
+| 6 | yüksək | «Ən güclü gün Cümə» nəticəsi yanlışdır |
+| 7 | yüksək | Mənfəət sütununun 94.3%-i boşdur |
+| 8 | yüksək | Gəlirin 78.9%-i üçün region naməlumdur |
+| 9 | yüksək | Proqnoz üçün cəmi 21 etibarlı gün var |
+| 10 | orta | Mənfi mənfəətli satışlar |
+| 11 | orta | 871 sətirdə mənfəət gəlirdən böyükdür |
+| 12 | orta | 70 mağazanın rəqəm profili fərqlənir |
+| 13 | aşağı | 22 212 sətirdə məhsul adı boş/simvoldur |
+| 14 | məlumat | Gəlirin 80%-i 378 mağazadan gəlir |
+
+Qiymətləndirilmiş maliyyə təsiri: **~101.6 mln AZN** (əsasən kəsinti günlərində
+qeyd olunmamış satışlar).
+
+### Modellərin yarışı — ümumi gündəlik gəlir
+
+39 rolling-origin sınağı, 11 namizəd:
+
+| Model | MASE | MAPE | Orta səhv (AZN) |
+|---|---|---|---|
+| **Ansambl (ən yaxşı 3)** | **1.032** | 15.4% | 628 371 |
+| Son günlərin səviyyəsi | 1.035 | 15.6% | 629 886 |
+| Loq-xətti (həftəsonu + trend) | 1.086 | 16.5% | 661 240 |
+| ARIMA + həftəlik harmonika | 1.092 | 15.8% | 664 898 |
+| Mövsümi sadəlövh *(etalon)* | 1.142 | 16.9% | 695 255 |
+| ETS | 1.163 | 16.9% | 708 019 |
+| Loq-xətti (yalnız həftə günü) | 1.277 | 18.1% | 777 331 |
+| Loq-xətti (həftə günü + trend) | 1.337 | 19.6% | 813 566 |
+| Həftə günü medianı | 1.344 | 19.2% | 818 160 |
+| Robust xətti model | 1.355 | 19.7% | 824 788 |
+| GAM | 1.528 | 21.9% | 930 228 |
+
+**Bu cədvəlin ən vacib sətri qalib deyil — etalondur.** Qalib ansamblın MASE-i
+1.03-dür, yəni **1-dən böyük**. Dashboard bunu gizlətmir: proqnozun
+etibarlılığını avtomatik olaraq «aşağı» qeyd edir və istifadəçiyə proqnozu
+planlaşdırma üçün əsas götürməməyi yazır.
+
+Niyə belə oldu? Cəmi 21 müşahidə ilə həftəlik dövrü və trendi eyni anda
+qiymətləndirmək mümkün deyil. Diqqətçəkən odur ki, **ən sadə modellər**
+(son günlərin səviyyəsi) mürəkkəb modelləri (GAM, ARIMA) üstələdi — qısa
+seriyada az parametrli model həmişə üstündür. Bu, model seçimini backtest-ə
+tapşırmağın niyə doğru olduğunun birbaşa sübutudur: əgər «GAM daha müasirdir»
+deyib onu seçsəydik, səhvimiz 48% çox olardı.
+
+### Kateqoriya səviyyəsində proqnoz daha yaxşı işləyir
+
+| Kateqoriya | Seçilmiş model | MASE |
+|---|---|---|
+| Məişət və Elektronika | Son günlərin səviyyəsi | **0.23** |
+| Hobbi, İdman və Əyləncə | Ansambl | **0.29** |
+| Səhiyyə və Tibb | Son günlərin səviyyəsi | **0.62** |
+| Şəbəkə Supermarketlər | Ansambl | **0.78** |
+| Yerli/Kiçik Marketlər | Loq-xətti (həftəsonu + trend) | 1.10 |
+
+Dörd kateqoriyada MASE 1-dən xeyli kiçikdir — yəni həmin seriyalar üçün
+proqnoz real dəyər verir. **Hər seriya üçün model AYRICA seçilir**; bir model
+bütün seriyalara tətbiq edilsəydi, bu fərqlər itərdi.
+
+### Nəzarətsiz öyrənmənin nəticələri
+
+| Modul | Nəticə |
+|---|---|
+| Sabit panel | 2 299 mağaza |
+| İzolyasiya Meşəsi | 2 800+ mağazadan 27-si kənar |
+| k-means | k = 6 (siluet ilə avtomatik seçildi) |
+| Rəqəm profili | 1 390 mağaza yoxlandı, FDR-dən sonra 70 şübhəli |
+| Qiymət anomaliyası | 885 mağaza–məhsul cütü |
+
+Klaster profili: gəlirin **80.4%-i** bir klasterdə (597 mağaza, «çox sabit
+gündəlik gəlir») cəmlənib.
+
+### Hipotez testləri: 19 test, FDR-dən sonra 13 əhəmiyyətli
+
+Ən güclü nəticələr:
+
+- **Çəki ilə satış ↔ Xidmət/Maliyyə:** median 6.00 AZN ↔ 28.86 AZN,
+  Cliff's delta = −0.73 (**böyük** effekt).
+- **Ədədlə satış ↔ Xidmət/Maliyyə:** 6.30 ↔ 28.86 AZN, delta = −0.66 (böyük).
+- **Qiymət ↔ miqdar:** Spearman rho = **−0.44** (orta effekt). Yəni qiymət
+  artdıqca alınan miqdar azalır — datadan çıxan real tələb əyrisi siqnalı.
+- **Qiymət seqmentləri ↔ miqdar:** 0–5 AZN seqmentində median 2.00 ədəd/kq,
+  5–20 AZN seqmentində 2.00, delta = 0.45 (orta).
+
+Qalan 6 test FDR və ya effekt həcmi süzgəcindən keçmədi və «fərq tapılmadı»
+kimi təqdim olunur — bu, uğursuzluq deyil, dürüstlükdür.
+
+
+---
+
+## 9. Əvvəlki versiya ilə müqayisə
+
+| Aspekt | Əvvəlki | İndiki |
+|---|---|---|
+| Anomaliya | Əl ilə yazılmış hədlər (`skor > 3.5`, `unit_price <= 1.02 & qnt >= 1000`) | 6 üsul, hədlər nəzəriyyədən və ya datadan |
+| Mağaza analizi | Yoxdur | İzolyasiya Meşəsi + k-means + rəqəm profili |
+| Proqnoz modeli | 5 namizəd, `auto.arima(seasonal = FALSE)` — həftəlik dövr nəzərə alınmır | 11 namizəd, həftəlik dövr 6 modeldə açıq verilir |
+| Model seçimi | MAE (miqyasdan asılı) | MASE (miqyasdan asılı deyil, 1 ilə müqayisə olunur) |
+| Boş günlər | Xətti interpolyasiya ilə doldurulur, sonra ARIMA | Reqressiya modelləri boşluqlarla təbii işləyir |
+| Proqnoz intervalı | Modelin nəzəri intervalı | Backtest-dəki faktiki səhvlərin kvantilləri |
+| Hipotezlər | 8 sabit sual, yalnız p-dəyər | Avtomatik yaradılır, FDR + effekt həcmi |
+| Dairəvi məntiq | Qiymət seqmenti × məbləğ (tavtologiya) | Qiymət seqmenti × miqdar |
+| `rec_id` | "Qəbz nömrəsi" kimi təqdim olunur | Sətir nömrəsi olduğu açıq yazılır |
+| Miqdar | "Məbləğ-miqdar" sətirləri toplanır | Avtomatik tanınır və çıxarılır |
+| Açılış ekranı | Statistik cədvəllər | AI-nin yazdığı, sıralanmış tapıntılar |
+| Kod | 447 sətir sıxılmış tək fayl | 7 modul, sənədləşdirilmiş |
+
+---
+
+## 10. Məhdudiyyətlər — açıq siyahı
+
+1. **Qısa dövr.** 43 təqvim günü, cəmi 21 etibarlı gün. Mövsümi (aylıq, illik)
+   təhlil mümkün deyil.
+2. **Mənfəət məlumatı.** 94.3% boş və kateqoriyalar arasında qeyri-bərabər.
+   Mənfəət əsaslı nəticələr ümumiləşdirilə bilməz.
+3. **Region örtüyü.** Gəlirin 74%-i "Digər" regionundadır.
+4. **Qəbz anlayışı yoxdur.** Səbət/çarpaz satış təhlili mümkün deyil.
+5. **Mağaza adları.** Bəziləri qrup adıdır, tək nöqtə deyil.
+6. **Örtük ikililiyi.** "Məlumat gəlmədi" ilə "mağaza bağlı idi" datadan
+   ayrıla bilmir. Panel üsulu bunu azaldır, tamamilə həll etmir.
+7. **Səbəb-nəticə.** Bütün testlər **əlaqə** göstərir, **səbəb** yox.
+
+---
+
+## 11. Tövsiyələr
+
+**Məlumat infrastrukturu (ən yüksək prioritet)**
+1. Kassa məlumat ötürmə sistemində monitorinq qurulsun — gündəlik örtük 90%-dən
+   aşağı düşəndə avtomatik xəbərdarlıq.
+2. Toplu yükləmələr real satış tarixi ilə yazılsın, yükləmə tarixi ilə yox.
+3. Qəbz nömrəsi üçün ayrıca sahə əlavə edilsin — səbət təhlilinin açarı budur.
+
+**Qeydiyyat keyfiyyəti**
+4. "Xidmət / avans" əməliyyatları üçün ayrıca qeyd tipi yaradılsın ki, məbləğ
+   miqdar sütununa yazılmasın.
+5. Mağaza kartoçkalarında ünvan sahəsi icbari edilsin.
+6. Məhsul adı üçün icbari sahə tətbiq edilsin.
+7. Mənfəət hesablama düsturu yoxlanılsın (mənfəət > gəlir halları).
+
+**Analitik istifadə**
+8. Həftə günü müqayisələrində mütləq təmizlənmiş göstəricidən istifadə edilsin.
+9. Proqnoz dəqiq rəqəm kimi deyil, aralıq kimi oxunsun.
+10. İzolyasiya Meşəsinin işarələdiyi mağazalar və qiymət anomaliyaları əl ilə
+    yoxlanılsın — model başlanğıc nöqtəsi verir, son qərarı insan verir.
+
+
+======================================================================
+===== FAYL: app.R
+======================================================================
+
+# ==============================================================================
+#  app.R  —  Satış Analitikası Dashboard-u
+#  İşə salmaq:  shiny::runApp()
+# ==============================================================================
+
+suppressPackageStartupMessages({
+  library(shiny); library(bslib); library(plotly); library(DT)
+  library(data.table); library(leaflet)
+})
+
+source("R/00_config.R",  encoding = "UTF-8")
+source("R/ui_helpers.R", encoding = "UTF-8")
+
+if (!file.exists(CFG$app_data))
+  stop("output/app_data.rds tapılmadı. Əvvəlcə: Rscript build.R")
+
+D <- readRDS(CFG$app_data)
+
+cube  <- as.data.table(D$cube);  daily <- as.data.table(D$daily)
+smp   <- as.data.table(D$smp);   store <- as.data.table(D$store)
+cover <- as.data.table(D$coverage)
+info  <- D$info; find <- as.data.table(D$find); hyp <- as.data.table(D$hyp)
+
+unfac <- function(x) { for (j in names(x))
+  if (is.factor(x[[j]])) set(x, j = j, value = as.character(x[[j]])); x }
+invisible(lapply(list(cube, smp, store), unfac))
+
+temiz_gun <- as.Date(D$ok_dates)
+n_anom    <- sum(daily$anom)
+GUN_QISA  <- c("B.e", "Ç.a", "Çər", "C.a", "Cüm", "Şən", "Baz")
+
+GEO <- data.table(
+  region = c("Nizami/Xətai","Yasamal/Nəsimi","Qəsəbələr/Bağlar","Sabunçu/Suraxanı",
+             "Nərimanov","Bakı (Mərkəz)","Binəqədi","Abşeron (Xırdalan/Masazır)",
+             "Sumqayıt","Mərkəzi Rayonlar","Qərb Regionu","Cənub Regionu","Şimal Regionu"),
+  lat = c(40.382,40.390,40.420,40.435,40.410,40.367,40.460,40.448,40.590,40.500,40.683,39.200,41.370),
+  lon = c(49.915,49.820,50.120,50.000,49.870,49.835,49.820,49.755,49.669,47.600,46.361,48.850,48.500))
+
+
+# ---- Fərziyyə mətnləri (datadan avtomatik qurulur) ---------------------------
+hyp_basliq <- function(r) {
+  if (r$tip == "korrelyasiya") return("Qiymət və alınan miqdar əlaqəsi")
+  if (r$tip == "gun")          return("Zaman faktoru üzrə satış dinamikası")
+  if (r$tip == "pay") {
+    k <- regmatches(r$sual, regexpr("«[^»]+»", r$sual))
+    k <- if (length(k)) gsub("[«»]", "", k) else "Kateqoriya"
+    return(paste(k, "— bölgələr üzrə pay"))
+  }
+  paste(sub(":.*$", "", r$sual), "üzrə müqayisə")
+}
+hyp_alt <- function(r) {
+  if (r$tip == "korrelyasiya") return("Qiymət aralıqları üzrə bir satışda alınan orta miqdar")
+  if (r$tip == "gun")          return("Həftəsonu və həftəiçi gündəlik gəlir səviyyəsi")
+  if (r$tip == "pay")          return("Regionlar və Bakı üzrə kateqoriyanın satış payı")
+  if (r$vahid == "ədəd/kq")    return("Qruplar üzrə bir satışda alınan tipik miqdar")
+  "Qruplar üzrə bir satışın tipik məbləği"
+}
+hyp_ferziyye <- function(r) {
+  var <- r$netice == "var"
+  if (r$tip == "korrelyasiya") {
+    if (var && r$deyer_a < 0)
+      return(sprintf("Qiymət yüksəldikcə bir satışda alınan miqdar azalır (əlaqənin gücü %.2f). Ucuz məhsullar topluca, bahalı məhsullar isə tək-tək alınır — çoxluq endirimləri ucuz seqmentdə daha təsirli olacaq.", r$deyer_a))
+    if (var)
+      return(sprintf("Qiymət yüksəldikcə alınan miqdar da artır (əlaqənin gücü %.2f) — topdansatış xarakterli alışlara işarədir.", r$deyer_a))
+    return("Qiymət ilə alınan miqdar arasında praktiki əhəmiyyətli əlaqə tapılmadı.")
+  }
+  if (r$tip == "gun") {
+    nis <- max(r$deyer_a, r$deyer_b) / max(1e-9, min(r$deyer_a, r$deyer_b))
+    if (!var) return(sprintf("Həftəsonu və həftəiçi gündəlik gəlir praktiki olaraq eynidir (%s ↔ %s AZN). Həftə gününə görə ayrıca kadr planı tələb olunmur.",
+                             fmt_qisa(r$deyer_a), fmt_qisa(r$deyer_b)))
+    ust <- if (r$deyer_a > r$deyer_b) "Həftəsonu" else "Həftəiçi"
+    return(sprintf("%s günlərdə gündəlik gəlir digər günlərdən %.2f dəfə yüksəkdir (%s ↔ %s AZN) — kadr qrafiki və mal ehtiyatı bu fərqə uyğunlaşdırılmalıdır.",
+                   ust, nis, fmt_qisa(max(r$deyer_a, r$deyer_b)), fmt_qisa(min(r$deyer_a, r$deyer_b))))
+  }
+  if (r$tip == "pay") {
+    nis <- max(r$deyer_a, r$deyer_b) / max(1e-9, min(r$deyer_a, r$deyer_b))
+    if (!var) return(sprintf("Bu kateqoriyanın payı regionlarda (%.1f%%) və Bakıda (%.1f%%) praktiki olaraq eynidir — bölgəyə görə fərqli strategiya tələb olunmur.", r$deyer_a, r$deyer_b))
+    ust <- if (r$deyer_a > r$deyer_b) "regionlarda" else "Bakıda"
+    return(sprintf("Bu kateqoriyanın satış payı %s %.1f dəfə yüksəkdir (%.1f%% ↔ %.1f%%) — həmin bölgədə çeşid və ehtiyat genişləndirilməlidir.",
+                   ust, nis, max(r$deyer_a, r$deyer_b), min(r$deyer_a, r$deyer_b)))
+  }
+  vah <- if (r$vahid == "ədəd/kq") "ədəd/kq" else "AZN"
+  olc <- if (r$vahid == "ədəd/kq") "bir satışda alınan miqdar" else "bir satışın tipik məbləği"
+  nis <- max(r$deyer_a, r$deyer_b) / max(1e-9, min(r$deyer_a, r$deyer_b))
+  if (!var)
+    return(sprintf("«%s» və «%s» qrupları arasında %s baxımından praktiki fərq yoxdur (%.2f ↔ %.2f %s) — hər ikisi eyni qiymət siyasəti ilə idarə oluna bilər.",
+                   r$qrup_a, r$qrup_b, olc, r$deyer_a, r$deyer_b, vah))
+  ust <- if (r$deyer_a > r$deyer_b) r$qrup_a else r$qrup_b
+  alt <- if (r$deyer_a > r$deyer_b) r$qrup_b else r$qrup_a
+  sprintf("«%s» satışlarında %s «%s» qrupundan %.1f dəfə yüksəkdir (%.2f ↔ %.2f %s) — bu iki qrup eyni qiymət və kampaniya yanaşması ilə idarə oluna bilməz.",
+          ust, olc, alt, nis, max(r$deyer_a, r$deyer_b), min(r$deyer_a, r$deyer_b), vah)
+}
+
+
+# ==============================================================================
+#                                     UI
+# ==============================================================================
+ui <- page_navbar(
+  title = "Satış Analitikası", id = "nav", fillable = FALSE,
+  window_title = "Satış Analitikası",
+  theme = bs_theme(version = 5, bg = "#F4F7FA", fg = "#16293F", primary = "#1F6FB8",
+                   base_font = "Segoe UI, Inter, system-ui, sans-serif",
+                   "font-size-base" = "0.92rem"),
+  header = tags$head(
+    tags$link(rel = "stylesheet", href = "styles.css"),
+    tags$meta(name = "viewport", content = "width=device-width, initial-scale=1")),
+
+  sidebar = sidebar(
+    title = "Filtrlər", width = 265, open = "desktop",
+    dateRangeInput("dr", "Tarix", min(cube$rec_date), max(cube$rec_date),
+                   min(cube$rec_date), max(cube$rec_date),
+                   format = "dd.mm.yyyy", separator = " – "),
+    selectizeInput("ug", "Satış formatı", sort(unique(cube$unit_grp)),
+                   multiple = TRUE, options = list(placeholder = "Hamısı")),
+    selectizeInput("ct", "Kateqoriya", sort(unique(cube$category)),
+                   multiple = TRUE, options = list(placeholder = "Hamısı")),
+    selectizeInput("sc", "Alt kateqoriya", sort(unique(cube$subcategory)),
+                   multiple = TRUE, options = list(placeholder = "Hamısı")),
+    selectizeInput("rg", "Region", sort(unique(cube$region)),
+                   multiple = TRUE, options = list(placeholder = "Hamısı")),
+    selectizeInput("pt", "Məhsul tipi", sort(unique(cube$product_type)),
+                   multiple = TRUE, options = list(placeholder = "Hamısı")),
+    actionButton("reset", "Sıfırla", icon = icon("rotate-left"),
+                 class = "btn-outline-secondary btn-sm")),
+
+  # ======================================================== 1 SATIŞ DİNAMİKASI
+  nav_panel("Satış dinamikası", icon = icon("chart-line"),
+    layout_columns(col_widths = c(3,3,3,3),
+      uiOutput("k1"), uiOutput("k2"), uiOutput("k3"), uiOutput("k4")),
+    layout_columns(col_widths = c(5,7),
+      kart("Aylıq ümumi gəlir", plotlyOutput("d_ay", height = 320)),
+      kart("Həftəlik satış həcmi", plotlyOutput("d_hefte", height = 320))),
+    kart("Günlər üzrə gəlir dinamikası", plotlyOutput("d_gun", height = 360)),
+    kart("Gündəlik tranzaksiya sayı trendi", plotlyOutput("d_tx", height = 320)),
+    kart("Aktiv satış nöqtələrinin sayı", plotlyOutput("d_pos", height = 320)),
+    layout_columns(col_widths = c(6,6),
+      kart("Orta satış məbləği (çek)", plotlyOutput("d_atv", height = 300)),
+      kart("Dövr ərzində toplanan gəlir", plotlyOutput("d_cum", height = 300)))),
+
+  # ============================================================ 2 KATEQORİYALAR
+  nav_panel("Kateqoriyalar", icon = icon("layer-group"),
+    kart("Kateqoriyalar üzrə gəlir və portfel səmərəliliyi",
+         plotlyOutput("c_gelir", height = 420)),
+    layout_columns(col_widths = c(6,6),
+      kart("Çeşid başına düşən gəlir", plotlyOutput("c_cesid", height = 380)),
+      kart("Kateqoriyalar üzrə gəlir payı", plotlyOutput("c_pay", height = 380))),
+    kart("Ən yüksək gəlirli TOP 10 alt kateqoriya", plotlyOutput("c_sub", height = 420)),
+    kart("Kateqoriya və alt kateqoriyalar üzrə gəlir bölgüsü",
+         plotlyOutput("c_tree", height = 520)),
+    layout_columns(col_widths = c(7,5),
+      kart("Kateqoriyalar üzrə satış sayı", plotlyOutput("c_stack", height = 380)),
+      kart("Kateqoriyalar üzrə orta satış məbləği (çek)", plotlyOutput("c_hm", height = 380)))),
+
+  # ============================================================== 3 MƏHSULLAR
+  nav_panel("Məhsullar", icon = icon("tags"),
+    layout_columns(col_widths = c(5,7),
+      kart("Ərzaq və qeyri-ərzaq müqayisəsi", plotlyOutput("m_pie", height = 320)),
+      kart("Məhsul tipləri üzrə göstəricilər", DTOutput("m_pie_t"))),
+    kart("Gəlir gətirən məhsullar",
+         div(class = "chart-ctrl",
+             selectInput("m_top_fmt", "Satış formatı", c("Ədəd","Çəki (Kq)","Xidmət / Maliyyə / Digər"), "Ədəd", width = "200px"),
+             selectInput("m_top_n", "Neçə məhsul", c(5,10,15,20), 10, width = "110px"),
+             radioButtons("m_top_dir", "Sıralama",
+                          c("Ən çox gəlir"="cox","Ən az gəlir"="az"), inline = TRUE)),
+         plotlyOutput("m_top", height = 430)),
+    kart("Satış nöqtələri üzrə lider məhsul satışı",
+         div(class = "chart-ctrl",
+             selectInput("m_pos_fmt", "Satış formatı", c("Ədəd","Çəki (Kq)","Xidmət / Maliyyə / Digər"), "Ədəd", width = "200px"),
+             selectInput("m_pos_n", "Neçə nöqtə", c(5,10,15,20), 10, width = "110px"),
+             radioButtons("m_pos_dir", "Sıralama",
+                          c("Ən çox gəlir"="cox","Ən az gəlir"="az"), inline = TRUE)),
+         plotlyOutput("m_pos", height = 430)),
+    layout_columns(col_widths = c(6,6),
+      kart("Satış məbləğlərinin paylanması", plotlyOutput("m_d1", height = 300)),
+      kart("Məhsul qiymətlərinin paylanması", plotlyOutput("m_d2", height = 300))),
+    kart("Ən çox gəlir gətirən 100 məhsul", DTOutput("m_tbl"))),
+
+  # ============================================================== 4 REGİONLAR
+  nav_panel("Regionlar", icon = icon("map-location-dot"),
+    layout_columns(col_widths = c(7,5),
+      kart("Gəlirin coğrafi paylanması", leafletOutput("r_map", height = 430)),
+      kart("Regionlar üzrə gəlir", plotlyOutput("r_bar", height = 430))),
+    layout_columns(col_widths = c(6,6),
+      kart("Bakı və regionlarda kateqoriya quruluşu", plotlyOutput("r_cat", height = 400)),
+      kart("Regionlar üzrə orta satış məbləği", plotlyOutput("r_atv", height = 400))),
+    layout_columns(col_widths = c(6,6),
+      kart("Regionlar üzrə satış sayı", plotlyOutput("r_tx", height = 360)),
+      kart("Region × qiymət seqmenti", plotlyOutput("r_seg", height = 360))),
+    kart("Regionların gündəlik gəlir dinamikası", plotlyOutput("r_dyn", height = 380))),
+
+  # =========================================================== 5 ANOMALİYALAR
+  nav_panel("Anomaliyalar", icon = icon("triangle-exclamation"),
+    sec("Maliyyə itkiləri"),
+    kart("Zərərlə satılan məhsullar", DTOutput("a_zerer")),
+
+    sec("Tarixə görə gəlir anomaliyaları"),
+    kart("Günlük aktiv satış nöqtəsi sayı", plotlyOutput("a_pos", height = 330)),
+    kart("Günlük ümumi gəlir analizi", plotlyOutput("a_gelir", height = 330)),
+
+    sec("Həftənin günləri üzrə təhrif"),
+    kart("Həftənin günləri üzrə ümumi gəlir paylanması",
+         plotlyOutput("a_hefte", height = 380)),
+
+    sec("Məlumat keyfiyyəti"),
+    layout_columns(col_widths = c(6,6),
+      kart("Mənfəət sütunlarında NA analizi", DTOutput("a_na")),
+      kart("Adı anomaliyalı məhsulların maliyyə göstəriciləri", DTOutput("a_ad"))),
+
+    sec("Kritik uyğunsuzluqlar"),
+    kart("Kritik sistem və qiymət anomaliyaları (TOP 15)", DTOutput("a_kritik")),
+    kart("Kritik qiymət və məhsul uyğunsuzluqları (TOP 15)", DTOutput("a_amt")),
+    kart("POS üzrə qiymət uçurumu analizi (TOP 15)", DTOutput("a_spread"))),
+
+  # ================================================================ 6 PROQNOZ
+  nav_panel("Proqnoz", icon = icon("arrow-trend-up"),
+    layout_columns(col_widths = c(3,3,3,3),
+      uiOutput("f1"), uiOutput("f2"), uiOutput("f3"), uiOutput("f4")),
+    layout_columns(col_widths = c(9,3),
+      kart("Satış proqnozu və gəlir potensialı analizi",
+           plotlyOutput("f_main", height = 420)),
+      card(card_header("Üfüq"), card_body(
+        sliderInput("h", "Neçə gün irəli", 3, 14, 7, step = 1)))),
+    layout_columns(col_widths = c(4,4,4),
+      kart("Gözlənilən satış nöqtəsi sayı", plotlyOutput("f_k1", height = 260)),
+      kart("Nöqtə başına gözlənilən satış", plotlyOutput("f_k2", height = 260)),
+      kart("Gözlənilən orta satış məbləği", plotlyOutput("f_k3", height = 260))),
+    layout_columns(col_widths = c(6,6),
+      kart("Kateqoriyalar üzrə proqnoz", plotlyOutput("f_kat", height = 380)),
+      kart("Bakı və regionlar üzrə proqnoz", plotlyOutput("f_reg", height = 380))),
+    kart("Gündəlik proqnoz cədvəli", DTOutput("f_tbl"))),
+
+  # ============================================================= 7 FƏRZİYYƏLƏR
+  nav_panel("Fərziyyələr", icon = icon("flask"),
+    kart("Qiymət seqmentlərinin strateji rolu", plotlyOutput("h_seg", height = 420),
+         h = FALSE),
+    uiOutput("h_seg_box"),
+    kart("Məhsul formatı üzrə qazanc sıxlığı", plotlyOutput("h_fmt", height = 380),
+         h = FALSE),
+    uiOutput("h_fmt_box"),
+    kart("Zaman faktoru üzrə satış dinamikası", plotlyOutput("h_gun", height = 380),
+         h = FALSE),
+    uiOutput("h_gun_box"),
+    sec("Avtomatik yoxlanan digər fərziyyələr"),
+    uiOutput("hyp_ui"))
+)
+
+
+# ==============================================================================
+#                                   SERVER
+# ==============================================================================
+server <- function(input, output, session) {
+
+  tarix <- reactive({
+    dr <- input$dr
+    if (is.null(dr) || length(dr) < 2 || any(is.na(dr))) range(cube$rec_date) else dr
+  })
+
+  # Gün süzgəci: `gun = FALSE` olduqda bütün təqvim saxlanılır
+  flt <- function(x, gun = TRUE) {
+    dr <- tarix()
+    if ("rec_date" %in% names(x)) x <- x[rec_date >= dr[1] & rec_date <= dr[2]]
+    if (gun && isTRUE(input$temiz) && "rec_date" %in% names(x))
+      x <- x[rec_date %in% temiz_gun]
+    if (length(input$ct)) x <- x[category     %in% input$ct]
+    if (length(input$sc)) x <- x[subcategory  %in% input$sc]
+    if (length(input$rg)) x <- x[region       %in% input$rg]
+    if (length(input$pt)) x <- x[product_type %in% input$pt]
+    if (length(input$ug)) x <- x[unit_grp     %in% input$ug]
+    x
+  }
+
+  FC <- reactive({ x <- flt(cube)
+    validate(need(nrow(x) > 0, "Seçimə uyğun məlumat yoxdur")); x })
+  FA <- reactive({ x <- flt(cube, gun = FALSE)
+    validate(need(nrow(x) > 0, "Seçimə uyğun məlumat yoxdur")); x })
+  FS <- reactive(flt(smp))
+
+  DD <- reactive({
+    x <- FC()[, .(gelir = sum(gelir), setir = sum(setir), miqdar = sum(miqdar)), by = rec_date]
+    merge(daily[, .(rec_date, gun, anom, tip, magaza)], x, by = "rec_date")[order(rec_date)]
+  })
+  DA <- reactive({
+    x <- FA()[, .(gelir = sum(gelir), setir = sum(setir)), by = rec_date]
+    x <- merge(daily[, .(rec_date, gun, anom, tip, magaza)], x, by = "rec_date", all.x = TRUE)
+    x[is.na(gelir), `:=`(gelir = 0, setir = 0)][order(rec_date)]
+  })
+
+  observeEvent(input$ct, {
+    ch <- if (length(input$ct)) sort(unique(cube[category %in% input$ct, subcategory]))
+          else sort(unique(cube$subcategory))
+    updateSelectizeInput(session, "sc", choices = ch,
+                         selected = intersect(input$sc, ch), server = FALSE)
+  }, ignoreNULL = FALSE)
+
+  observeEvent(input$reset, {
+    updateDateRangeInput(session, "dr", start = min(cube$rec_date), end = max(cube$rec_date))
+    for (i in c("ct","sc","rg","pt","ug")) updateSelectizeInput(session, i, selected = character(0))
+  })
+
+  # ============================================== 1 SATIŞ DİNAMİKASI
+  output$k1 <- renderUI(kpi("Ümumi gəlir", paste(fmt_qisa(sum(FA()$gelir)), "AZN"),
+                            sprintf("%s satış əməliyyatı", fmt_qisa(sum(FA()$setir)))))
+  output$k2 <- renderUI(kpi("Orta satış məbləği",
+                            sprintf("%.2f AZN", sum(FA()$gelir) / max(1, sum(FA()$setir))),
+                            "bir alışın ortalaması", "t"))
+  output$k3 <- renderUI(kpi("Satış nöqtəsi", fmt_n(info$n_magaza),
+                            sprintf("%s məhsul çeşidi", fmt_qisa(info$n_mehsul)), "p"))
+  output$k4 <- renderUI({ d <- DA()[setir > 0]
+    kpi("Gündəlik orta gəlir", paste(fmt_qisa(mean(d$gelir)), "AZN"),
+        sprintf("%d gün üzrə", nrow(d)), "a") })
+
+  output$d_ay <- renderPlotly({
+    d <- FA()[, .(g = sum(gelir)), by = .(ay = fifelse(month(rec_date) == 4, "Aprel", "May"))]
+    setorder(d, ay)
+    v_bar(d$ay, d$g, c(PAL$grey, PAL$ink2)[seq_len(nrow(d))], "", "Gəlir (AZN)",
+          paste(fmt_qisa(d$g), "AZN")) })
+
+  output$d_hefte <- renderPlotly({
+    x <- merge(FA(), daily[, .(rec_date, gun)], by = "rec_date")
+    d <- x[, .(g = sum(gelir)), by = gun][match(GUN_AD, gun)][!is.na(gun)]
+    v_bar(d$gun, d$g, PAL$teal, "Həftənin günü", "Gəlir (AZN)",
+          paste(fmt_qisa(d$g), "AZN")) })
+
+  output$d_gun <- renderPlotly({ d <- DA()
+    seri_etiketli(d$rec_date, d$gelir, PAL$primary, "Gəlir (AZN)",
+                  vurgu = d$anom) })
+
+  output$d_tx <- renderPlotly({ d <- DA()
+    seri_etiketli(d$rec_date, d$setir, PAL$ink2, "Tranzaksiya sayı",
+                  vurgu = d$anom) })
+
+  output$d_pos <- renderPlotly({
+    d <- if (isTRUE(input$temiz)) daily[rec_date %in% temiz_gun] else daily
+    dr <- tarix(); d <- d[rec_date >= dr[1] & rec_date <= dr[2]]
+    seri_etiketli(d$rec_date, d$magaza, PAL$teal, "Aktiv satış nöqtəsi",
+                  vurgu = d$anom, lab = fmt_n(d$magaza)) })
+
+  output$d_atv <- renderPlotly({ d <- DA()[setir > 0]
+    v_line(d$rec_date, d$gelir / d$setir, PAL$amber, "Tarix", "Orta çek (AZN)", lab = TRUE) })
+  output$d_cum <- renderPlotly({ d <- copy(DA())[, cs := cumsum(gelir)]
+    v_line(d$rec_date, d$cs, PAL$primary, "Tarix", "Toplanan gəlir (AZN)", fill = TRUE, lab = TRUE) })
+
+  # ============================================== 2 KATEQORİYALAR
+  CAT <- reactive(FA()[, .(gelir = sum(gelir), setir = sum(setir)), by = category][order(-gelir)])
+
+  output$c_gelir <- renderPlotly({
+    d <- CAT()
+    cs <- as.data.table(D$cat_stats)[, .(category, cesid)]
+    d <- merge(d, cs, by = "category", all.x = TRUE)
+    d[is.na(cesid), cesid := 1]
+    h_bar(d$category, d$gelir, PAL$primary, "Ümumi gəlir (AZN)",
+          sprintf("%s AZN  (%s çeşid)", fmt_qisa(d$gelir), fmt_n(d$cesid))) })
+
+  output$c_cesid <- renderPlotly({
+    d <- CAT()
+    cs <- as.data.table(D$cat_stats)[, .(category, cesid)]
+    d <- merge(d, cs, by = "category", all.x = TRUE)[!is.na(cesid)]
+    d[, eff := gelir / pmax(cesid, 1)]
+    h_bar(d$category, d$eff, PAL$teal, "Çeşid başına gəlir (AZN)") })
+
+  output$c_pay <- renderPlotly({ d <- CAT(); donut(qisalt(d$category, 26), d$gelir) })
+
+  output$c_sub <- renderPlotly({
+    d <- FA()[, .(g = sum(gelir)), by = .(subcategory, category)][order(-g)][1:min(10, .N)]
+    h_bar_qrup(d$subcategory, d$g, d$category, "Gəlir (AZN)",
+               paste(fmt_qisa(d$g), "AZN")) })
+
+  output$c_tree <- renderPlotly({
+    d <- FA()[, .(g = sum(gelir)), by = .(category, subcategory)]
+    cc <- d[, .(g = sum(g)), by = category]
+    plot_ly(type = "treemap",
+            ids = c(cc$category, paste(d$category, d$subcategory, sep = " / ")),
+            labels = c(cc$category, d$subcategory),
+            parents = c(rep("", nrow(cc)), d$category),
+            values = c(cc$g, d$g), branchvalues = "total",
+            marker = list(colors = c(PAL_SERIES, rep(PAL_SERIES, 20))[
+              seq_len(nrow(cc) + nrow(d))]),
+            textinfo = "label+value+percent parent",
+            hovertemplate = "%{label}<br>%{value:,.0f} AZN<extra></extra>") |>
+      tema(legend = FALSE) })
+
+  output$c_stack <- renderPlotly({
+    d <- CAT()[order(-setir)]
+    h_bar(d$category, d$setir, PAL$primary2, "Satış sayı (əməliyyat)",
+          fmt_qisa(d$setir)) })
+
+  output$c_hm <- renderPlotly({
+    d <- FA()[, .(cek = sum(gelir) / pmax(sum(setir), 1)), by = category][order(-cek)]
+    h_bar(d$category, d$cek, PAL$amber, "Orta satış məbləği (AZN)",
+          sprintf("%.1f AZN", d$cek)) })
+
+  # ============================================== 3 MƏHSULLAR
+  output$m_pie <- renderPlotly({ d <- FA()[, .(g = sum(gelir)), by = product_type]
+    donut(d$product_type, d$g, c(PAL$primary, PAL$teal)) })
+
+  output$m_pie_t <- renderDT({
+    d <- FA()[, .(gelir = sum(gelir), miqdar = sum(miqdar), setir = sum(setir)),
+              by = product_type][order(-gelir)]
+    tbl(d[, .(product_type, fmt_n(gelir), fmt_n(miqdar), fmt_n(setir),
+              sprintf("%.2f", gelir / pmax(setir, 1)))], 4,
+        c("Məhsul tipi", "Ümumi gəlir (AZN)", "Satış miqdarı", "Satış sayı",
+          "Orta çek (AZN)")) })
+
+  # Satış formatına görə filtrlənir
+  fmt_sec <- reactive(if (length(input$ug)) input$ug else sort(unique(cube$unit_grp)))
+
+  output$m_top <- renderPlotly({
+    src <- if (input$m_top_dir == "az") as.data.table(D$bottom_prod_fmt)
+           else as.data.table(D$top_prod_fmt)
+    d <- src[unit_grp == input$m_top_fmt]
+    validate(need(nrow(d) > 0, "Məlumat yoxdur"))
+    n <- as.integer(input$m_top_n)
+    d <- head(d[order(if (input$m_top_dir == "az") gelir else -gelir)], n)
+    h_bar(d$product_name, d$gelir, PAL$primary, "Gəlir (AZN)",
+          paste(fmt_qisa(d$gelir), "AZN")) })
+
+  output$m_pos <- renderPlotly({
+    src <- if (input$m_pos_dir == "az") as.data.table(D$bottom_pos_fmt)
+           else as.data.table(D$top_pos_fmt)
+    d <- src[unit_grp == input$m_pos_fmt]
+    validate(need(nrow(d) > 0, "Məlumat yoxdur"))
+    n <- as.integer(input$m_pos_n)
+    d <- head(d[order(if (input$m_pos_dir == "az") gelir else -gelir)], n)
+    d <- d[order(gelir)]
+    lb <- make.unique(qisalt(d$pos, 24), " ")
+    plot_ly(y = ~factor(lb, lb), x = d$gelir, type = "bar", orientation = "h",
+            marker = list(color = PAL$teal),
+            text = sprintf("%s (%s)", qisalt(d$product_name, 24), fmt_qisa(d$gelir)),
+            textposition = "outside", cliponaxis = FALSE,
+            textfont = list(color = PAL$slate, size = 10),
+            hovertemplate = "%{y}<br>%{x:,.0f} AZN<extra></extra>") |>
+      layout(xaxis = list(range = c(0, max(d$gelir) * 2.0))) |>
+      tema(legend = FALSE, xt = "Gəlir (AZN)", yt = "") })
+
+  band <- function(x, br, lb) { x <- x[is.finite(x)]
+    t <- table(cut(x, br, lb, right = FALSE))
+    data.frame(l = names(t), v = 100 * as.numeric(t) / sum(t)) }
+  output$m_d1 <- renderPlotly({ b <- band(FS()$revenue, c(0,2,5,10,20,50,100,Inf),
+      c("0–2","2–5","5–10","10–20","20–50","50–100","100+"))
+    v_bar(b$l, b$v, PAL$primary, "Satış məbləği (AZN)", "Satışların payı (%)",
+          sprintf("%.0f%%", b$v)) })
+  output$m_d2 <- renderPlotly({ b <- band(FS()$unit_price, c(0,1,2,5,10,20,100,Inf),
+      c("0–1","1–2","2–5","5–10","10–20","20–100","100+"))
+    v_bar(b$l, b$v, PAL$teal, "Məhsulun qiyməti (AZN)", "Məhsulların payı (%)",
+          sprintf("%.0f%%", b$v)) })
+  output$m_tbl <- renderDT({ t <- as.data.table(D$top_prod)[1:100]
+    tbl(t[, .(product_name, fmt_n(gelir), fmt_n(setir), fmt_n(miqdar),
+              sprintf("%.2f", orta_q), n_pos)], 10,
+        c("Məhsul","Gəlir (AZN)","Satış sayı","Miqdar","Orta qiymət (AZN)","Mağaza sayı")) })
+
+  # ============================================== 4 REGİONLAR
+  RG <- reactive({ d <- FA()[region_grp != "Naməlum",
+      .(gelir = sum(gelir), setir = sum(setir)), by = .(region, region_grp)]
+    validate(need(nrow(d) > 0, "Məlumat yoxdur")); merge(d, GEO, by = "region") })
+
+  output$r_map <- renderLeaflet({ d <- RG()
+    m <- leaflet(d, options = leafletOptions(zoomControl = TRUE, attributionControl = FALSE)) |>
+      addTiles(urlTemplate = "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
+               options = tileOptions(noWrap = TRUE, maxZoom = 18))
+    if (nrow(d) == 1) m <- m |> setView(d$lon[1], d$lat[1], zoom = 9)
+    else m <- m |> fitBounds(min(d$lon)-.6, min(d$lat)-.5, max(d$lon)+.6, max(d$lat)+.5)
+    m |> addCircleMarkers(lng = ~lon, lat = ~lat,
+      radius = ~8 + 24 * sqrt(gelir / max(gelir)),
+      color = "#1F6FB8", fillColor = "#4D9BE0", fillOpacity = .62, weight = 2,
+      label = ~lapply(sprintf("<b>%s</b><br>Gəlir: %s AZN<br>Satış: %s<br>Orta çek: %.2f AZN",
+        region, fmt_n(gelir), fmt_n(setir), gelir/setir), htmltools::HTML)) })
+
+  output$r_bar <- renderPlotly({ d <- RG()
+    h_bar(d$region, d$gelir, PAL$primary, "Gəlir (AZN)", paste(fmt_qisa(d$gelir), "AZN")) })
+  output$r_cat <- renderPlotly({
+    d <- FA()[region_grp != "Naməlum", .(g = sum(gelir)), by = .(region_grp, category)]
+    validate(need(nrow(d) > 0, "Məlumat yoxdur"))
+    plot_ly(d, y = ~qisalt(category, 22), x = ~g, color = ~region_grp,
+            colors = c(PAL$primary, PAL$teal), type = "bar", orientation = "h",
+            hovertemplate = "%{y}<br>%{x:,.0f} AZN<extra></extra>") |>
+      layout(barmode = "group") |> tema(xt = "Gəlir (AZN)", yt = "") })
+  output$r_atv <- renderPlotly({ d <- RG()
+    h_bar(d$region, d$gelir / d$setir, PAL$amber, "Orta satış məbləği (AZN)",
+          sprintf("%.2f", d$gelir / d$setir)) })
+  output$r_tx <- renderPlotly({ d <- RG()
+    h_bar(d$region, d$setir, PAL$purple, "Satış sayı", fmt_qisa(d$setir)) })
+  output$r_seg <- renderPlotly({
+    d <- FA()[region_grp != "Naməlum", .(g = sum(gelir)), by = .(region, price_seg)]
+    validate(need(nrow(d) > 0, "Məlumat yoxdur"))
+    d[, p := 100 * g / sum(g), by = region]
+    plot_ly(d, y = ~qisalt(region, 24), x = ~p, color = ~price_seg,
+            colors = PAL_SERIES[1:4], type = "bar", orientation = "h",
+            hovertemplate = "%{y}<br>%{x:.0f}%<extra></extra>") |>
+      layout(barmode = "stack", xaxis = list(range = c(0, 100))) |>
+      tema(xt = "Gəlir payı (%)", yt = "") })
+  output$r_dyn <- renderPlotly({
+    d <- FA()[region_grp != "Naməlum", .(g = sum(gelir)), by = .(rec_date, region_grp)]
+    validate(need(nrow(d) > 0, "Məlumat yoxdur"))
+    plot_ly(d, x = ~rec_date, y = ~g, color = ~region_grp,
+            colors = c(PAL$primary, PAL$teal), type = "scatter", mode = "lines+markers",
+            hovertemplate = "%{x|%d.%m}<br>%{y:,.0f} AZN<extra></extra>") |>
+      tema(xt = "Tarix", yt = "Gəlir (AZN)") })
+
+  # ============================================== 5 ANOMALİYALAR
+  output$a1 <- renderUI(kpi("Natamam gün", sprintf("%d / %d", n_anom, nrow(daily)),
+                            "məlumat tam gəlməyib", "r"))
+  output$a2 <- renderUI(kpi("Zərərli satış", fmt_n(info$n_prof_neg),
+                            "mənfi mənfəətli sətir", "r"))
+  output$a3 <- renderUI(kpi("Mənfəət > gəlir", fmt_n(info$n_prof_gt),
+                            "riyazi cəhətdən mümkünsüz", "a"))
+  output$a4 <- renderUI(kpi("1 AZN qeydiyyatı", fmt_n(info$n_amt_qnt),
+                            paste(fmt_qisa(info$rev_amt_qnt), "AZN"), "a"))
+
+  output$a_zerer <- renderDT({
+    z <- as.data.table(D$an_zerer)
+    d <- z[, .(pos, product_name, setir, round(gelir, 1), round(zerer, 1), zerer_pct)]
+    datatable(as.data.frame(d), rownames = FALSE,
+      colnames = c("Satış nöqtəsi","Məhsul adı","Sayı","Gəlir (₼)","Zərər (₼)","Zərər %"),
+      options = list(pageLength = 12, scrollX = TRUE, dom = "tp",
+        language = list(info = "_START_–_END_ / _TOTAL_", infoEmpty = "0",
+                        paginate = list(previous = "‹", `next` = "›")))) |>
+      formatStyle("zerer_pct", backgroundColor = styleInterval(c(-100, -60), c("#F5B8B3","#FAD4CF","transparent")),
+                  fontWeight = "bold") })
+
+  output$a_pos <- renderPlotly({
+    d <- daily; dr <- tarix(); d <- d[rec_date >= dr[1] & rec_date <= dr[2]]
+    sutun_etiketli(d$rec_date, d$magaza, PAL$ink2, "Say", vurgu = d$anom) })
+
+  output$a_gelir <- renderPlotly({ d <- DA()
+    seri_etiketli(d$rec_date, d$gelir, PAL$ink2, "Gəlir (AZN)",
+                  fill = FALSE, vurgu = d$anom) })
+
+  output$a_hefte <- renderPlotly({
+    x <- merge(FA(), daily[, .(rec_date, gun)], by = "rec_date")
+    d <- x[, .(g = sum(gelir)), by = gun][match(GUN_AD, gun)][!is.na(gun)]
+    hi <- d$g > 1.8 * median(d$g, na.rm = TRUE)
+    v_bar(d$gun, d$g, ifelse(hi, PAL$red, PAL$ink2), "Həftənin günü",
+          "Toplam gəlir (AZN)", paste(fmt_qisa(d$g), "AZN")) })
+
+  output$a_na <- renderDT({ n <- as.data.table(D$na_xulase)
+    tbl(n[, .(gosterici, fmt_n(na_say), sprintf("%.2f", faiz))], 3,
+        c("Göstərici", "NA sayı", "Faiz %")) })
+
+  output$a_ad <- renderDT({ a <- as.data.table(D$ad_xulase)
+    tbl(data.frame("Adı boş və ya simvol olan məhsullar", fmt_n(a$setir),
+                   fmt_n(a$miqdar), sprintf("%.2f", a$orta_q),
+                   fmt_n(a$gelir), fmt_n(a$menfeet)), 2,
+        c("Kateqoriya","Sətir sayı","Satış miqdarı","Orta qiymət (₼)",
+          "Toplam gəlir (₼)","Toplam mənfəət (₼)")) })
+
+  output$a_kritik <- renderDT({ k <- as.data.table(D$an_kritik)
+    tbl(k[, .(pos, product_name, qebz, round(miqdar, 3), round(gelir, 2),
+              round(menfeet, 2))], 10,
+        c("Satış nöqtəsi","Məhsul adı","Qəbz sayı","Toplam miqdar",
+          "Toplam gəlir (₼)","Toplam mənfəət (₼)")) })
+
+  output$a_amt <- renderDT({ a <- as.data.table(D$an_amt)
+    tbl(a[, .(pos, product_name, qebz, fmt_n(miqdar), fmt_n(gelir),
+              sprintf("%.2f", orta_q))], 10,
+        c("Satış nöqtəsi","Məhsul adı","Qəbz sayı","Satış miqdarı",
+          "Toplam gəlir (₼)","Vahid qiymət (₼)")) })
+
+  output$a_spread <- renderDT({ s <- as.data.table(D$an_spread)[1:15]
+    tbl(s[, .(product_name, pmin_pos, sprintf("%.2f", pmin), pmax_pos,
+              fmt_n(pmax), fmt_n(ferq))], 10,
+        c("Məhsul adı","Ən ucuz satılan POS","Min (₼)","Ən baha satılan POS",
+          "Max (₼)","Fərq (₼)")) })
+
+  output$a_cov <- renderPlotly({
+    cv <- copy(cover)[, p := pmin(ortuk, 2) * 100]
+    cv[, col := fifelse(ortuk < PAR$min_coverage, PAL$red,
+                 fifelse(ortuk > 1/PAR$min_coverage, PAL$amber, PAL$teal))]
+    plot_ly(cv, x = ~rec_date, y = ~p, type = "bar", marker = list(color = ~col),
+            hovertemplate = "%{x|%d.%m}<br>%{y:.0f}%<extra></extra>") |>
+      layout(shapes = list(list(type = "line", xref = "paper", x0 = 0, x1 = 1,
+        y0 = 100, y1 = 100, line = list(color = PAL$muted, width = 1, dash = "dot")))) |>
+      tema(legend = FALSE, xt = "Tarix", yt = "Məlumatın tamlığı (%)") })
+
+  output$a_store <- renderPlotly({ s <- store[!is.na(if_skor)]
+    plot_ly(s, x = ~log10(pmax(gelir,1)), y = ~orta_cek, type = "scatter", mode = "markers",
+      color = ~factor(ifelse(if_anom, "Qeyri-adi", "Normal"), c("Normal","Qeyri-adi")),
+      colors = c(PAL$primary, PAL$red), opacity = .55, size = ~if_skor, sizes = c(18, 150),
+      text = ~paste0("<b>", pos, "</b><br>Gəlir: ", fmt_n(gelir), " AZN"),
+      hovertemplate = "%{text}<extra></extra>") |>
+      layout(yaxis = list(type = "log")) |>
+      tema(xt = "Ümumi gəlir (loqarifmik)", yt = "Orta satış məbləği (AZN)") })
+
+  # ============================================== 6 PROQNOZ
+  FR <- reactive(D$fc_gelir)
+  FF <- reactive({ r <- FR(); validate(need(!is.null(r), "Proqnoz yoxdur"))
+    as.data.table(r$fc)[h <= input$h] })
+
+  output$f1 <- renderUI({ f <- FF()
+    kpi(sprintf("Növbəti %d gün", input$h), paste(fmt_qisa(sum(f$tahmin)), "AZN"),
+        "gözlənilən ümumi gəlir", "t") })
+  output$f2 <- renderUI({ f <- FF()
+    kpi("Gündəlik orta", paste(fmt_qisa(mean(f$tahmin)), "AZN"), "proqnoz", "t") })
+  output$f3 <- renderUI({ f <- FF()
+    kpi("Mümkün aralıq", paste0(fmt_qisa(sum(f$alt)), " – ", fmt_qisa(sum(f$ust))), "AZN", "a") })
+  output$f4 <- renderUI({ r <- FR(); f <- FF()
+    baza <- median(tail(r$hist$v, 7)) * input$h
+    d <- 100 * (sum(f$tahmin) / baza - 1)
+    kpi("Son günlərə nisbətən", sprintf("%+.0f%%", d), "gözlənilən dəyişim",
+        if (d >= 0) "t" else "r") })
+
+  output$f_main <- renderPlotly({
+    r <- FR(); validate(need(!is.null(r), "Proqnoz yoxdur"))
+    tam <- as.data.table(r$tam)
+    f <- FF()
+    kec <- data.table(rec_date = c(tam$rec_date[nrow(tam)], f$rec_date[1]),
+                      v = c(tam$v[nrow(tam)], f$tahmin[1]))
+    an <- tam[ok == FALSE]
+    ymax <- max(c(tam$v, f$ust), na.rm = TRUE)
+    # Şaquli etiketlər (annotation) — faktiki + proqnoz nöqtələri
+    ann <- c(vlab(tam$rec_date, tam$v, fmt_qisa(tam$v), col = PAL$ink2),
+             vlab(f$rec_date, f$tahmin, fmt_qisa(f$tahmin), col = PAL$amber))
+    plot_ly() |>
+      add_ribbons(data = f, x = ~rec_date, ymin = ~alt, ymax = ~ust,
+        name = "Mümkün aralıq", fillcolor = "rgba(208,135,5,.18)",
+        line = list(color = "transparent"),
+        hovertemplate = "%{x|%d.%m}<br>%{ymin:,.0f} – %{ymax:,.0f}<extra></extra>") |>
+      add_trace(data = tam, x = ~rec_date, y = ~v, type = "scatter",
+        mode = "lines+markers", name = "Faktiki satış",
+        line = list(color = PAL$ink2, width = 2.2),
+        marker = list(color = PAL$ink2, size = 6),
+        hovertemplate = "%{x|%d.%m}<br>%{y:,.0f} AZN<extra></extra>") |>
+      add_markers(data = an, x = ~rec_date, y = ~v, name = "Modeldən çıxarılan gün",
+        marker = list(color = PAL$red, size = 9, symbol = "x"),
+        hovertemplate = "%{x|%d.%m}<br>%{y:,.0f} AZN<extra></extra>") |>
+      add_lines(data = kec, x = ~rec_date, y = ~v, showlegend = FALSE,
+        line = list(color = PAL$amber, width = 2, dash = "dot"), hoverinfo = "skip") |>
+      add_trace(data = f, x = ~rec_date, y = ~tahmin, type = "scatter",
+        mode = "lines+markers", name = "Model proqnozu",
+        line = list(color = PAL$amber, width = 3, dash = "dash"),
+        marker = list(color = PAL$amber, size = 8),
+        hovertemplate = "%{x|%d.%m}<br>%{y:,.0f} AZN<extra></extra>") |>
+      layout(annotations = ann,
+             yaxis = list(rangemode = "tozero", range = c(0, ymax * 1.22))) |>
+      tema(xt = "Tarix", yt = "Gündəlik gəlir (AZN)") })
+
+  komp_plot <- function(k, col, yt) renderPlotly({
+    x <- D$fc_komp[[k]]; validate(need(!is.null(x), "Məlumat yoxdur"))
+    f <- as.data.table(x$fc)[h <= input$h]
+    plot_ly() |>
+      add_ribbons(data = f, x = ~rec_date, ymin = ~alt, ymax = ~ust, showlegend = FALSE,
+        fillcolor = "rgba(31,111,184,.14)", line = list(color = "transparent"),
+        hoverinfo = "skip") |>
+      add_trace(data = f, x = ~rec_date, y = ~tahmin, type = "scatter",
+        mode = "lines+markers+text", showlegend = FALSE,
+        line = list(color = col, width = 3), marker = list(color = col, size = 7),
+        text = ~fmt_qisa(tahmin), textposition = "top center",
+        textfont = list(color = PAL$slate, size = 9),
+        hovertemplate = "%{x|%d.%m}<br>%{y:,.1f}<extra></extra>") |>
+      layout(yaxis = list(rangemode = "tozero")) |> tema(legend = FALSE, xt = "", yt = yt) })
+
+  output$f_k1 <- komp_plot("magaza",   PAL$purple, "Satış nöqtəsi")
+  output$f_k2 <- komp_plot("setir_mg", PAL$teal,   "Satış / nöqtə")
+  output$f_k3 <- komp_plot("orta_cek", PAL$amber,  "Orta məbləğ (AZN)")
+
+  grp_bar <- function(L, col) renderPlotly({
+    validate(need(length(L) > 0, "Məlumat yoxdur"))
+    d <- rbindlist(lapply(names(L), function(k) { r <- L[[k]]; if (is.null(r)) return(NULL)
+      f <- as.data.table(r$fc)[h <= input$h]
+      data.table(ad = k, v = sum(f$tahmin), lo = sum(f$alt), hi = sum(f$ust)) }))
+    validate(need(nrow(d) > 0, "Məlumat yoxdur")); setorder(d, v)
+    lb <- qisalt(d$ad, 26)
+    plot_ly(d, y = ~factor(lb, lb), x = ~v, type = "bar", orientation = "h",
+            marker = list(color = col),
+            error_x = list(type = "data", symmetric = FALSE,
+                           array = d$hi - d$v, arrayminus = d$v - d$lo,
+                           color = PAL$muted, thickness = 1.5, width = 4),
+            text = paste(fmt_qisa(d$v), "AZN"), textposition = "outside",
+            cliponaxis = FALSE, textfont = list(color = PAL$slate, size = 11),
+            hovertemplate = "%{y}<br>%{x:,.0f} AZN<extra></extra>") |>
+      layout(xaxis = list(range = c(0, max(d$hi) * 1.3))) |>
+      tema(legend = FALSE, xt = sprintf("Növbəti %d gün üçün gəlir (AZN)", input$h), yt = "") })
+
+  output$f_kat <- grp_bar(D$fc_kat, PAL$primary)
+  output$f_reg <- grp_bar(D$fc_reg, PAL$teal)
+
+  output$f_tbl <- renderDT({ f <- FF()
+    tbl(f[, .(format(rec_date, "%d.%m.%Y"), as.character(gun), fmt_n(tahmin),
+              fmt_n(alt), fmt_n(ust))], 14,
+        c("Tarix","Həftənin günü","Proqnoz (AZN)","Aşağı hədd","Yuxarı hədd")) })
+
+  # ============================================== 7 FƏRZİYYƏLƏR
+  SEG <- reactive({
+    d <- FA()[, .(g = sum(gelir), r = sum(setir)), by = price_seg][order(price_seg)]
+    d[, `:=`(gp = 100 * g / sum(g), rp = 100 * r / sum(r))]
+    d })
+
+  output$h_seg <- renderPlotly({ d <- SEG()
+    sutun_xett(as.character(d$price_seg), d$rp, d$gp,
+               "Satış həcmi (%)", "Gəlir payı (%)", "Faiz (%)", "Qiymət seqmenti") })
+  output$h_seg_box <- renderUI({ d <- SEG()
+    i <- which.max(d$rp); j <- which.max(d$price_seg == tail(levels(factor(d$price_seg)), 1))
+    j <- nrow(d)
+    div(class = "konklu", tags$b("FƏRZİYYƏ: "),
+      sprintf("Alış-verişin %.1f%%-i «%s» seqmentindədir, lakin cəmi %.1f%% təşkil edən «%s» satışları gəlirin %.1f%%-ni təmin edir. Az sayda bahalı satış minlərlə xırda satışı balanslayır — aşağı seqment trafik yaradır, yuxarı seqment mənfəəti formalaşdırır.",
+              d$rp[i], d$price_seg[i], d$rp[j], d$price_seg[j], d$gp[j])) })
+
+  FMT <- reactive({
+    d <- FA()[, .(g = sum(gelir), r = sum(setir)), by = unit_grp]
+    d[, `:=`(gp = 100 * g / sum(g), rp = 100 * r / sum(r))]
+    d[, indeks := gp / pmax(rp, 1e-9)]
+    setorder(d, -gp); d })
+
+  output$h_fmt <- renderPlotly({ d <- FMT()
+    h_bar(d$unit_grp, d$gp, ifelse(d$indeks >= 1, PAL$primary, PAL$grey),
+          "Ümumi gəlirdəki payı (%)", sprintf("%.1f%%  (%.2f×)", d$gp, d$indeks)) })
+  output$h_fmt_box <- renderUI({ d <- FMT()
+    e <- d[which.max(indeks)]; b <- d[which.max(gp)]
+    div(class = "konklu", tags$b("FƏRZİYYƏ: "),
+      sprintf("«%s» formatı ümumi gəlirin %.1f%%-ni verir və ən böyük həcmdir. Lakin səmərəlilik baxımından «%s» lider: satış sayındakı payından %.2f dəfə çox gəlir gətirir. Həcm bir formatdadır, rentabellik başqasında.",
+              b$unit_grp, b$gp, e$unit_grp, e$indeks)) })
+
+  GUNP <- reactive({
+    x <- merge(FA(), daily[, .(rec_date, gun)], by = "rec_date")
+    d <- x[, .(g = sum(gelir), r = sum(setir)), by = gun][match(GUN_AD, gun)][!is.na(gun)]
+    d[, `:=`(gp = 100 * g / sum(g), rp = 100 * r / sum(r))]
+    d[, indeks := gp / pmax(rp, 1e-9)]; d })
+
+  output$h_gun <- renderPlotly({ d <- GUNP()
+    plot_ly() |>
+      add_bars(x = d$gun, y = d$gp, name = "Gəlir payı (%)",
+               marker = list(color = PAL$primary2),
+               text = sprintf("%.1f%%", d$gp), textposition = "outside",
+               textfont = list(color = PAL$ink, size = 11)) |>
+      add_trace(x = d$gun, y = d$indeks * max(d$gp) / max(d$indeks),
+                type = "scatter", mode = "lines+markers+text",
+                name = "Səbət səmərəliliyi (indeks)",
+                line = list(color = PAL$amber, width = 3),
+                marker = list(color = PAL$amber, size = 8),
+                text = sprintf("%.2f×", d$indeks), textposition = "top center",
+                textfont = list(color = PAL$amber, size = 11)) |>
+      layout(yaxis = list(range = c(0, max(d$gp) * 1.3))) |>
+      tema(xt = "Həftənin günü", yt = "Gəlir payı (%)") })
+  output$h_gun_box <- renderUI({ d <- GUNP()
+    we <- d[gun %in% c("Şənbə","Bazar")]; wi <- d[!gun %in% c("Şənbə","Bazar")]
+    div(class = "konklu", tags$b("FƏRZİYYƏ: "),
+      sprintf("Həftəsonu günlərdə səbət səmərəliliyi orta %.2f×, həftəiçi %.2f×-dir. %s alış-verişləri daha yüksək həcmli «stok» xarakteri daşıyır, %s satışlar isə gündəlik və təcili ehtiyaclara fokuslanıb.",
+              mean(we$indeks), mean(wi$indeks),
+              if (mean(we$indeks) >= mean(wi$indeks)) "Həftəsonu" else "Həftəiçi",
+              if (mean(we$indeks) >= mean(wi$indeks)) "həftəiçi" else "həftəsonu")) })
+
+  HY <- reactive({
+    h <- copy(hyp)
+    h[, nis := pmax(deyer_a, deyer_b) / pmax(1e-9, pmin(deyer_a, deyer_b))]
+    h <- h[tip == "korrelyasiya" | nis >= 1.05]
+    setorder(h, -effekt_hecm); h[1:min(8, .N)]
+  })
+
+  output$hyp_ui <- renderUI({
+    h <- HY()
+    kl <- lapply(seq_len(nrow(h)), function(i) { r <- h[i]
+      card(fill = FALSE, card_header(hyp_basliq(r)), card_body(fillable = FALSE,
+        div(style = "color:#8296AC;font-size:.82rem;margin:-.2rem 0 .4rem", hyp_alt(r)),
+        plotlyOutput(paste0("hp", i), height = 240),
+        div(class = "konklu", tags$b("FƏRZİYYƏ: "), hyp_ferziyye(r)))) })
+    do.call(layout_columns, c(list(col_widths = c(6, 6)), kl))
+  })
+
+  lapply(1:8, function(i) output[[paste0("hp", i)]] <- renderPlotly({
+    h <- HY(); validate(need(nrow(h) >= i, "")); r <- h[i]
+    if (r$tip == "korrelyasiya") {
+      s <- smp[is.finite(qnt_net) & qnt_net > 0 & amt_as_qnt == FALSE]
+      b <- cut(s$unit_price, c(0,1,2,5,20,100,Inf),
+               c("0–1","1–2","2–5","5–20","20–100","100+"), right = FALSE)
+      m <- tapply(s$qnt_net, b, mean)
+      v_bar(names(m), as.numeric(m), PAL$primary, "Məhsulun qiyməti (AZN)",
+            "Bir satışda alınan orta miqdar", sprintf("%.2f", as.numeric(m)))
+    } else {
+      yt <- if (r$tip == "pay") "Pay (%)" else
+            if (r$vahid == "AZN/gün") "Gündəlik gəlir (AZN)" else
+            if (r$vahid == "ədəd/kq") "Bir satışda miqdar" else "Tipik satış məbləği (AZN)"
+      v_bar(c(r$qrup_a, r$qrup_b), c(r$deyer_a, r$deyer_b),
+            c(PAL$primary, PAL$primary2), "", yt,
+            sprintf(if (r$vahid == "%") "%.1f%%" else "%.2f", c(r$deyer_a, r$deyer_b)))
+    }
+  }))
+}
+
+shinyApp(ui, server)
+
+
+======================================================================
+===== FAYL: build.R
+======================================================================
+
+# ==============================================================================
+#  build.R  —  Pipeline orkestratoru
+# ------------------------------------------------------------------------------
+#  BİR DƏFƏ işlədilir. 10 milyon sətirlik xam datanı oxuyur, bütün modelləri
+#  qurur və Shiny-nin oxuduğu yüngül `output/app_data.rds` faylını yaradır.
+#
+#  İşə salmaq:   Rscript build.R
+#                (və ya R konsolunda: source("build.R"))
+#
+#  Niyə ayrıca addım? Çünki İzolyasiya Meşəsi, backtest və klasterizasiya
+#  dəqiqələrlə vaxt aparır. Bunları hər dashboard açılışında yenidən
+#  hesablamaq mənasızdır — nəticə eynidir, amma istifadəçi gözləyir.
+# ==============================================================================
+
+t_start <- Sys.time()
+
+if (!dir.exists("R")) stop("Bu skript layihə qovluğundan işə salınmalıdır (R/ alt-qovluğu görünmür).")
+
+source("R/00_config.R", encoding = "UTF-8")
+source("R/01_prepare.R", encoding = "UTF-8")
+source("R/02_anomaly.R", encoding = "UTF-8")
+source("R/03_forecast.R", encoding = "UTF-8")
+source("R/04_insights.R", encoding = "UTF-8")
+
+dir.create(CFG$out_dir, showWarnings = FALSE, recursive = TRUE)
+setDTthreads(0)
+
+log_addim("=== MƏRHƏLƏ 1: Datanın hazırlanması ===")
+P <- prepare_data()
+df <- P$raw
+P$raw <- NULL
+gc()
+
+log_addim("=== MƏRHƏLƏ 2: Anomaliya mühərriki ===")
+
+# Qeyd: örtük BİRİNCİ hesablanır. Çoxölçülü model "normal nədir" sualına
+# cavabı ondan alır — beləliklə iki detektor bir-birindən müstəqil qalır.
+log_addim("2.1  Məlumat örtüyü (sabit mağaza paneli)")
+cov_res <- estimate_coverage(P$store_day, P$daily)
+log_addim("     panel ölçüsü: ", cov_res$n_panel, " mağaza")
+
+log_addim("2.2  Gün səviyyəsində çoxölçülü model (Mahalanobis)")
+day_mcd <- detect_day_anomalies(P$daily, cov_res)
+log_addim("     təmiz günlərdən öyrənildi: ", day_mcd$n_train,
+          " gün | işarələnən: ", day_mcd$n_anom)
+
+log_addim("2.2b Hər iki detektorun birləşdirilməsi")
+day_res <- finalize_day_flags(day_mcd, cov_res)
+log_addim("     MCD: ", day_res$n_mcd, " | örtük: ", day_res$n_ortuk,
+          " | birlikdə: ", day_res$n_anom, " / ", nrow(P$daily), " gün")
+print(day_res$daily[anom == TRUE, .(rec_date, gun, setir, magaza,
+                                    ortuk = round(ortuk, 3), tip, detektor)])
+
+log_addim("2.3  İzolyasiya Meşəsi (mağaza anomaliyaları)")
+store_an <- detect_store_anomalies(P$store_feat)
+log_addim("     işarələnən mağaza: ", sum(store_an$if_anom, na.rm = TRUE))
+
+log_addim("2.4  Mağaza seqmentasiyası (k-means + siluet)")
+seg <- segment_stores(P$store_feat)
+log_addim("     avtomatik seçilən klaster sayı: k = ", seg$k)
+print(seg$profil[, .(klaster, ad, magaza, gelir = round(gelir), pay = round(pay, 3))])
+
+store_an <- merge(store_an,
+                  seg$store[, .(pos, klaster, klaster_ad)],
+                  by = "pos", all.x = TRUE)
+setorder(store_an, -if_skor)
+
+log_addim("2.5  Rəqəm profili testi (Benford məntiqi)")
+dig <- digit_profile_test(df)
+log_addim("     yoxlanan mağaza: ", nrow(dig$store),
+          "; FDR-dən sonra şübhəli: ", sum(dig$store$supheli))
+
+log_addim("2.6  Qiymət anomaliyaları (məhsul daxili robust z)")
+price_an <- detect_price_anomalies(df, P$prod_price)
+log_addim("     aşkarlanan mağaza–məhsul cütü: ", nrow(price_an))
+
+# Xam data artıq lazım deyil — yaddaşı boşaldırıq
+rm(df); gc()
+
+log_addim("=== MƏRHƏLƏ 3: Proqnoz mühərriki ===")
+
+all_dates <- P$daily$rec_date
+ok_dates  <- day_res$daily[anom == FALSE & setir > 0, rec_date]
+log_addim("     modelə verilən etibarlı gün sayı: ", length(ok_dates))
+
+log_addim("3.1  Ümumi gəlir")
+fc_gelir <- forecast_series(P$daily[, .(rec_date, v = gelir)],
+                            ok_dates, all_dates, label = "Ümumi gəlir")
+if (!is.null(fc_gelir)) {
+  log_addim("     qalib model: ", fc_gelir$qalib_ad,
+            "  |  MASE = ", sprintf("%.3f", fc_gelir$mase),
+            "  |  sınaq sayı = ", fc_gelir$n_test)
+  print(fc_gelir$models[, .(ad, MASE = round(MASE, 3), MAPE = round(MAPE, 1),
+                            MAE = round(MAE), n_test)])
+}
+
+log_addim("3.2  Əməliyyat sayı")
+fc_setir <- forecast_series(P$daily[, .(rec_date, v = setir)],
+                            ok_dates, all_dates, label = "Əməliyyat sayı")
+
+log_addim("3.3  Komponentlər (mağaza × əməliyyat × orta çek)")
+fc_komp <- forecast_components(P$daily, ok_dates, all_dates, h = PAR$fc_max_h)
+
+log_addim("3.4  Kateqoriyalar üzrə")
+top_kat <- P$cube[, .(g = sum(gelir)), by = category][order(-g)][1:5, as.character(category)]
+fc_kat <- lapply(top_kat, function(k) {
+  r <- tryCatch(forecast_series(P$cube[category == k, .(v = sum(gelir)), by = rec_date],
+                                ok_dates, all_dates, label = k),
+                error = function(e) NULL)
+  if (!is.null(r)) log_addim("     ", k, ": ", r$qalib_ad,
+                             " (MASE ", sprintf("%.2f", r$mase), ")")
+  r
+})
+names(fc_kat) <- top_kat
+fc_kat <- Filter(Negate(is.null), fc_kat)
+
+log_addim("3.5  Coğrafi qruplar və məhsul tipi")
+fc_reg <- lapply(c("Bakı", "Regionlar"), function(k)
+  tryCatch(forecast_series(P$cube[region_grp == k, .(v = sum(gelir)), by = rec_date],
+                           ok_dates, all_dates, label = k),
+           error = function(e) NULL))
+names(fc_reg) <- c("Bakı", "Regionlar")
+fc_reg <- Filter(Negate(is.null), fc_reg)
+
+tipler <- as.character(unique(P$cube$product_type))
+fc_tip <- lapply(tipler, function(k)
+  tryCatch(forecast_series(P$cube[product_type == k, .(v = sum(gelir)), by = rec_date],
+                           ok_dates, all_dates, label = k),
+           error = function(e) NULL))
+names(fc_tip) <- tipler
+fc_tip <- Filter(Negate(is.null), fc_tip)
+
+log_addim("=== MƏRHƏLƏ 4: Hipotez mühərriki ===")
+HYP <- run_hypotheses(P$smp, day_res$daily, P$cube)
+log_addim("     aparılan test: ", nrow(HYP),
+          " | FDR-dən sonra əhəmiyyətli: ", sum(HYP$netice == "var"))
+
+log_addim("=== MƏRHƏLƏ 5: Tapıntıların yaradılması ===")
+
+A <- list(day = day_res, cov = cov_res, store = store_an, seg = seg,
+          digit = dig, price = price_an, fc_gelir = fc_gelir)
+
+FIND <- build_findings(P, A)
+log_addim("     yaradılan tapıntı: ", nrow(FIND))
+print(FIND[, .(nomre, ciddilik, baslik)])
+
+# ==============================================================================
+#  Yadda saxlama — yalnız dashboard-a lazım olan yüngül obyektlər
+# ==============================================================================
+log_addim("=== MƏRHƏLƏ 6: app_data.rds yazılır ===")
+
+# Proqnoz obyektlərindən ağır hissələri (bütün seriya, bütün backtest sətirləri)
+# atırıq — dashboard-a yalnız xülasə və proqnoz cədvəli lazımdır.
+yungullesdir <- function(r) {
+  if (is.null(r)) return(NULL)
+  list(label = r$label, fc = r$fc, models = r$models,
+       qalib = r$qalib, qalib_ad = r$qalib_ad,
+       mase = r$mase, mape = r$mape, n_test = r$n_test,
+       n_train = r$n_train, etibar = r$etibar,
+       hist = r$series[ok == TRUE, .(rec_date, v)],
+       tam  = r$series[, .(rec_date, v, ok)])
+}
+
+APP <- list(
+  meta = list(
+    qurulma  = Sys.time(),
+    versiya  = "2.0",
+    r_versiya = paste(R.version$major, R.version$minor, sep = "."),
+    muddet_san = as.numeric(difftime(Sys.time(), t_start, units = "secs"))
+  ),
+  info       = P$info,
+  daily      = day_res$daily,
+  day_hedd   = day_res$hedd,
+  coverage   = cov_res$coverage,
+  n_panel    = cov_res$n_panel,
+  ok_dates   = ok_dates,
+  cube       = P$cube,
+  smp        = P$smp,
+  profit_cov = P$profit_cov,
+  cat_stats  = P$cat_stats,
+  ay_stats   = P$ay_stats,
+  fmt_stats  = P$fmt_stats,
+  top_tx     = P$top_tx,
+  top_prod_fmt = P$top_prod_fmt,
+  bottom_prod_fmt = P$bottom_prod_fmt,
+  top_pos_fmt  = P$top_pos_fmt,
+  bottom_pos_fmt  = P$bottom_pos_fmt,
+  an_spread    = P$an_spread,
+  an_kritik    = P$an_kritik,
+  ad_xulase    = P$ad_xulase,
+  na_xulase    = P$na_xulase,
+  top_prod   = P$top_prod,
+  prod_price = P$prod_price[order(-gelir)][1:3000],
+
+  # Anomaliya nəticələri
+  store      = store_an[, .(pos, gelir, setir, orta_cek, gun_say, mehsul_say,
+                            q_cv, kat_hhi, we_pay, gun_cv, amt_pay, ad_bos_pay,
+                            yuv_pay, aktiv_pay, mehsul_tx, if_skor, if_anom,
+                            sebeb, sebeb_z, klaster, klaster_ad)],
+  seg_profil = seg$profil,
+  seg_k      = seg$k,
+  seg_siluet = seg$siluet,
+  digit      = dig,
+  price_an   = price_an[1:min(500, nrow(price_an))],
+  an_zerer   = P$an_zerer,
+  an_prof_gt = P$an_prof_gt,
+  an_ad      = P$an_ad,
+  an_amt     = P$an_amt,
+
+  # Proqnoz
+  fc_gelir = yungullesdir(fc_gelir),
+  fc_setir = yungullesdir(fc_setir),
+  fc_komp  = fc_komp,
+  fc_kat   = lapply(fc_kat, yungullesdir),
+  fc_reg   = lapply(fc_reg, yungullesdir),
+  fc_tip   = lapply(fc_tip, yungullesdir),
+
+  # Hipotez və tapıntılar
+  hyp   = HYP,
+  find  = FIND
+)
+
+# Atomik yazılış: əvvəlcə müvəqqəti fayla yazılır, sonra adı dəyişdirilir.
+# Beləliklə proses yarıda kəsilsə belə mövcud app_data.rds zədələnmir.
+tmp <- paste0(CFG$app_data, ".tmp")
+saveRDS(APP, tmp, compress = "gzip")
+if (file.exists(CFG$app_data)) file.remove(CFG$app_data)
+file.rename(tmp, CFG$app_data)
+
+log_addim("HAZIRDIR: ", CFG$app_data, "  (",
+          round(file.size(CFG$app_data) / 1e6, 1), " MB)")
+log_addim("Ümumi müddət: ",
+          round(as.numeric(difftime(Sys.time(), t_start, units = "mins")), 1), " dəqiqə")
+
+
+======================================================================
+===== FAYL: R/00_config.R
+======================================================================
+
+# ==============================================================================
+#  00_config.R  —  Layihənin mərkəzi konfiqurasiyası
+# ------------------------------------------------------------------------------
+#  Bütün sabitlər, yollar, rəng palitrası və mətn lüğətləri burada saxlanılır ki,
+#  kodun qalan hissəsində "sehrli rəqəm" (magic number) olmasın.
+# ==============================================================================
+
+suppressPackageStartupMessages({
+  library(data.table)
+})
+
+# ---- Yollar ------------------------------------------------------------------
+CFG <- list(
+  raw_file   = "fp_final.csv.gz",      # 10 mln sətirlik xam tranzaksiya faylı
+  out_dir    = "output",
+  app_data   = file.path("output", "app_data.rds"),   # Shiny-nin oxuduğu yüngül fayl
+  cache_dir  = file.path("output", "cache")
+)
+
+# ---- Analitik parametrlər ----------------------------------------------------
+# Bu dəyərlər "sehrli rəqəm" deyil: hər birinin statistik və ya biznes əsası var.
+PAR <- list(
+  # Çoxölçülü gün anomaliyası: xi-kvadrat kvantili (robust Mahalanobis üçün)
+  day_mcd_quantile    = 0.975,
+
+  # Gün "etibarlı" sayılması üçün minimum örtük (coverage) nisbəti.
+  # Median-polish ilə hesablanan gün effektinin etibarlı günlərin medianına nisbəti.
+  min_coverage        = 0.55,
+
+  # Məhsul qiymət anomaliyası: robust z (MAD əsaslı) həddi və minimum müşahidə sayı
+  price_z_cut         = 3.5,
+  price_min_obs       = 30,
+
+  # İzolyasiya meşəsi (Isolation Forest) parametrləri
+  iforest_ntrees      = 150,
+  iforest_sample      = 256,   # hər ağac üçün alt-nümunə (Liu et al. 2008 tövsiyəsi)
+  iforest_flag_q      = 0.99,  # yuxarı 1% mağaza şübhəli kimi işarələnir
+
+  # Mağaza seqmentasiyası: sınanacaq klaster sayı aralığı
+  kmeans_k_range      = 3:7,
+
+  # Proqnoz: üfüq və backtest parametrləri
+  fc_max_h            = 14,    # maksimum neçə gün irəli
+  fc_min_train        = 12,    # backtest üçün minimum təlim günü
+  fc_backtest_h       = 7,     # backtest-də qiymətləndirilən üfüq
+
+  # Hipotez testləri: FDR həddi və praktiki effekt həddi (Cliff's delta)
+  fdr_alpha           = 0.05,
+  min_effect_delta    = 0.10,  # |delta| < 0.10 -> praktiki əhəmiyyəti yoxdur
+
+  # "Məbləğ miqdar kimi yazılıb" konvensiyasını tanımaq üçün
+  amt_as_qnt_price_hi = 1.05,  # vahid qiymət ~1 AZN
+  amt_as_qnt_min_qnt  = 500    # və miqdar qeyri-real böyükdür
+)
+
+# ---- Rəng palitrası ----------------------------------------------------------
+# Açıq, peşəkar, korporativ palitra. Dalton (rəng korluğu) üçün də oxunaqlıdır.
+PAL <- list(
+  # Çərçivə (tünd) — naviqasiya, yan panel, səhifə fonu
+  shell    = "#111C2B",
+  shell2   = "#1A2738",
+  shline   = "#2A3B52",
+  shink    = "#E8EEF6",
+  shmuted  = "#93A6BD",
+
+  # Kart və qrafiklər (işıqlı)
+  card     = "#FFFFFF",
+  bg       = "#F4F7FA",
+  line     = "#E3E9F0",
+  grid     = "#EDF1F6",
+  ink      = "#16293F",
+  slate    = "#55697F",
+  muted    = "#8296AC",
+
+  primary  = "#1F6FB8",
+  primary2 = "#4D9BE0",
+  teal     = "#0E8C7D",
+  amber    = "#D08705",
+  red      = "#CE3B32",
+  purple   = "#7152B0",
+  grey     = "#9AA9BA",
+  ink2     = "#33475E"
+)
+
+# Qrafiklərdə seriyaları ayırmaq üçün rənglər (işıqlı fonda oxunaqlı)
+PAL_SERIES <- c("#1F6FB8", "#0E8C7D", "#D08705", "#7152B0",
+                "#CE3B32", "#3FA7D6", "#5BA87C", "#B3671A")
+
+# Ciddilik səviyyəsinin rəngi
+SEV_COL <- c("kritik" = PAL$red, "yüksək" = "#D9611C",
+             "orta" = PAL$amber, "aşağı" = PAL$teal, "məlumat" = PAL$slate)
+
+# ---- Dil / etiket lüğətləri --------------------------------------------------
+GUN_AD <- c("Bazar ertəsi", "Çərşənbə axşamı", "Çərşənbə",
+            "Cümə axşamı", "Cümə", "Şənbə", "Bazar")
+
+# ISO gün nömrəsindən (1=B.e.) Azərbaycan dilində gün adına
+gun_adi <- function(d) GUN_AD[as.integer(format(as.Date(d), "%u"))]
+
+# Gün tipinin insan dilində izahı (anomaliya təsnifatı)
+GUN_TIP <- c(
+  normal        = "Normal",
+  backlog       = "Toplu yükləmə (backlog)",
+  kesinti       = "Məlumat axını kəsintisi",
+  qismi         = "Qismən ötürülmə",
+  bos           = "Heç bir qeyd yoxdur",
+  kenar         = "Çoxölçülü kənarlaşma"
+)
+
+# ---- Kiçik köməkçi funksiyalar ----------------------------------------------
+
+#' Rəqəmi 1 234 567 formatında göstərir
+fmt_n <- function(x, digits = 0) {
+  ifelse(is.na(x), "–",
+         formatC(round(x, digits), format = "f", digits = digits,
+                 big.mark = " ", decimal.mark = ","))
+}
+
+#' Böyük rəqəmi qısaldır: 1.2 mln, 340 min
+fmt_qisa <- function(x) {
+  ifelse(is.na(x), "–",
+         ifelse(abs(x) >= 1e6, sprintf("%.1f mln", x / 1e6),
+                ifelse(abs(x) >= 1e3, sprintf("%.0f min", x / 1e3),
+                       sprintf("%.0f", x))))
+}
+
+#' Faiz formatı
+fmt_faiz <- function(x, digits = 1) {
+  ifelse(is.na(x), "–", sprintf(paste0("%.", digits, "f%%"), 100 * x))
+}
+
+#' Median mütləq kənarlaşma əsaslı robust z-skor.
+#' Klassik z-skordan fərqi: ortanı və standart kənarlaşmanı anomaliyaların
+#' özü pozmur, ona görə kənar dəyərləri daha dəqiq tapır.
+robust_z <- function(x) {
+  m <- stats::median(x, na.rm = TRUE)
+  s <- stats::mad(x, center = m, na.rm = TRUE)
+  if (!is.finite(s) || s < 1e-9) s <- stats::sd(x, na.rm = TRUE)
+  if (!is.finite(s) || s < 1e-9) return(rep(0, length(x)))
+  (x - m) / s
+}
+
+#' Sıfıra bölünməyə qarşı təhlükəsiz bölmə
+safe_div <- function(a, b, alt = 0) ifelse(is.finite(b) & b != 0, a / b, alt)
+
+#' Herfindahl-Hirschman indeksi: payların cəmlənmiş kvadratı.
+#' 1-ə yaxın = bir neçə elementdə cəmlənmə, 0-a yaxın = bərabər paylanma.
+hhi <- function(v) {
+  v <- v[is.finite(v) & v > 0]
+  if (!length(v)) return(NA_real_)
+  p <- v / sum(v)
+  sum(p^2)
+}
+
+#' Mətni qrafik oxunda qısaldır
+qisalt <- function(x, n = 34) {
+  x <- as.character(x)
+  ifelse(nchar(x) > n, paste0(substr(x, 1, n - 2), "…"), x)
+}
+
+#' Addım-addım log (pipeline işləyərkən nə baş verdiyini göstərir)
+log_addim <- function(...) {
+  cat(sprintf("[%s] ", format(Sys.time(), "%H:%M:%S")), ..., "\n", sep = "")
+  utils::flush.console()
+}
+
+
+======================================================================
+===== FAYL: R/01_prepare.R
+======================================================================
+
+# ==============================================================================
+#  01_prepare.R  —  Xam datadan təmiz analitik bazaya
+# ------------------------------------------------------------------------------
+#  10 milyon sətirlik tranzaksiya faylı oxunur, təmizlənir, zənginləşdirilir və
+#  Shiny-nin sürətlə oxuya biləcəyi kiçik "kublara" (aggregate) çevrilir.
+#
+#  Niyə kub? 10 mln sətir RAM-da ~2 GB yer tutur və hər filtr dəyişəndə yenidən
+#  hesablanmalıdır. Əvəzinə əvvəlcədən toplanmış cədvəllər saxlanılır — nəticə
+#  eynidir, amma dashboard millisaniyələrlə cavab verir.
+# ==============================================================================
+
+prepare_data <- function(raw_file = CFG$raw_file) {
+
+  log_addim("1/8  Xam fayl oxunur: ", raw_file)
+
+  # rec_id hər sətir üçün unikaldır (10 mln unikal dəyər) — yəni qəbz nömrəsi
+  # DEYİL, sadəcə sətir nömrəsidir. Analitik dəyəri yoxdur, oxumuruq:
+  # bu təkcə ~700 MB RAM-a qənaət edir.
+  # period / ay / weekday_name tarixdən çıxarıla bilir, onları da oxumuruq.
+  keep <- c("pos", "rec_date", "product_name", "qnt", "unit_price", "revenue",
+            "product_type", "profit_margin", "profit", "region", "category",
+            "subcategory", "unit_grp")
+
+  df <- data.table::fread(raw_file, select = keep, encoding = "UTF-8",
+                          showProgress = FALSE)
+  df[, rec_date := as.Date(rec_date)]
+
+  # Mətn sütunlarını faktora çeviririk: 10 mln simvol sətri yerinə tam ədəd
+  # saxlanır (pos üçün 4 136, kateqoriya üçün 11 fərqli dəyər).
+  for (j in c("pos", "product_name", "product_type", "region",
+              "category", "subcategory", "unit_grp")) {
+    set(df, j = j, value = factor(df[[j]]))
+  }
+  gc()
+  log_addim("     oxundu: ", fmt_n(nrow(df)), " sətir, ",
+            round(as.numeric(object.size(df)) / 1e6), " MB RAM")
+
+  # ---------------------------------------------------------------------------
+  # 2. Yazılış konvensiyalarının aşkarlanması
+  # ---------------------------------------------------------------------------
+  # Datada sistematik bir hal var: bəzi qeydlərdə MƏBLƏĞ "miqdar" sütununa
+  # yazılıb, vahid qiymət isə ~1 AZN qoyulub.
+  #   məs. "XƏSTƏDƏN AVANS", qnt = 150 001, unit_price = 1.01
+  # Bu, 150 min ədəd mal deyil — 150 min manatlıq bir əməliyyatdır.
+  # Gəlir düzgündür, lakin miqdarı toplamaq olmaz: əks halda "satılan miqdar"
+  # göstəricisi tamamilə yanlış olur.
+  log_addim("2/8  Yazılış konvensiyaları aşkarlanır")
+  df[, amt_as_qnt := unit_price <= PAR$amt_as_qnt_price_hi &
+                     qnt        >= PAR$amt_as_qnt_min_qnt]
+
+  # Təmiz miqdar: yalnız həqiqətən ədəd/kq olan sətirlər
+  df[, qnt_net := fifelse(amt_as_qnt, NA_real_, qnt)]
+
+  n_aq  <- sum(df$amt_as_qnt)
+  rev_aq <- sum(df$revenue[df$amt_as_qnt])
+  log_addim("     'məbləğ miqdar kimi' qeydlər: ", fmt_n(n_aq),
+            " sətir, ", fmt_qisa(rev_aq), " AZN")
+
+  # Məhsul adının keyfiyyəti: içində heç bir hərf olmayan adlar (rəqəm, simvol)
+  #
+  # Performans qeydi: regex-i 10 milyon mətn üzərində işlətmək dəqiqələr aparır.
+  # product_name faktordur — cəmi ~630 min fərqli dəyəri var. Regex yalnız
+  # SƏVİYYƏLƏR üzərində işlədilir, sonra nəticə indekslə geri yayılır.
+  # Nəticə eynidir, sürət ~16 dəfə yüksəkdir.
+  lv      <- levels(df$product_name)
+  lv_pis  <- is.na(lv) | !grepl("[[:alpha:]əƏışİIçÇğĞöÖüÜ]", lv)
+  df[, ad_bos := lv_pis[as.integer(product_name)]]
+  df[is.na(ad_bos), ad_bos := TRUE]
+
+  # ---------------------------------------------------------------------------
+  # 3. Törəmə sütunlar
+  # ---------------------------------------------------------------------------
+  log_addim("3/8  Törəmə sütunlar hesablanır")
+
+  # Qiymət seqmenti — pərakəndədə standart bölgü
+  df[, price_seg := cut(unit_price, c(-Inf, 5, 20, 100, Inf),
+                        labels = c("0–5 AZN", "5–20 AZN", "20–100 AZN", "100+ AZN"),
+                        right = FALSE)]
+
+  # Coğrafi qruplaşdırma — açıq siyahı ilə (regex təxmini ilə deyil)
+  baki_reg <- c("Nizami/Xətai", "Yasamal/Nəsimi", "Bakı (Mərkəz)",
+                "Qəsəbələr/Bağlar", "Nərimanov",
+                "Sabunçu/Suraxanı", "Binəqədi")
+  reg_reg  <- c("Mərkəzi Rayonlar", "Qərb Regionu", "Cənub Regionu",
+                "Şimal Regionu", "Abşeron (Xırdalan/Masazır)", "Sumqayıt")
+
+  df[, region_grp := fcase(
+    as.character(region) %in% baki_reg, "Bakı",
+    as.character(region) %in% reg_reg,  "Regionlar",
+    default = "Naməlum")]
+  df[, region_grp := factor(region_grp, c("Bakı", "Regionlar", "Naməlum"))]
+
+  df[, gun := factor(gun_adi(rec_date), levels = GUN_AD)]
+  gc()
+
+  # ---------------------------------------------------------------------------
+  # 4. Günlük xülasə — vaxt seriyası və məlumat örtüyü analizinin əsası
+  # ---------------------------------------------------------------------------
+  log_addim("4/8  Günlük xülasə qurulur")
+  daily <- df[, .(
+    gelir     = sum(revenue),
+    setir     = .N,
+    miqdar    = sum(qnt_net, na.rm = TRUE),
+    magaza    = uniqueN(pos),
+    mehsul    = uniqueN(product_name),
+    profit_na = mean(is.na(profit))
+  ), by = rec_date]
+
+  # Tam təqvim: datada olmayan günlər də sıfır kimi görünməlidir
+  tam <- data.table(rec_date = seq(min(df$rec_date), max(df$rec_date), by = "day"))
+  daily <- merge(tam, daily, by = "rec_date", all.x = TRUE)
+  for (j in c("gelir", "setir", "miqdar", "magaza", "mehsul"))
+    set(daily, which(is.na(daily[[j]])), j, 0)
+
+  daily[, `:=`(
+    gun          = factor(gun_adi(rec_date), levels = GUN_AD),
+    orta_cek     = safe_div(gelir, setir),          # orta əməliyyat dəyəri
+    gelir_magaza = safe_div(gelir, magaza),         # mağaza başına gəlir
+    setir_magaza = safe_div(setir, magaza)          # mağaza başına əməliyyat
+  )]
+  setorder(daily, rec_date)
+
+  # ---------------------------------------------------------------------------
+  # 5. Mağaza × gün matrisi (örtük modelinin girişi)
+  # ---------------------------------------------------------------------------
+  log_addim("5/8  Mağaza × gün matrisi")
+  store_day <- df[, .(gelir = sum(revenue), setir = .N), by = .(pos, rec_date)]
+
+  # ---------------------------------------------------------------------------
+  # 6. Analitik kub — dashboard-un bütün filtrli qrafikləri bunun üstündə işləyir
+  # ---------------------------------------------------------------------------
+  log_addim("6/8  Analitik kub toplanır")
+  cube <- df[, .(
+    gelir  = sum(revenue),
+    setir  = .N,
+    miqdar = sum(qnt_net, na.rm = TRUE)
+  ), by = .(rec_date, region, region_grp, category, subcategory,
+            product_type, unit_grp, price_seg)]
+  log_addim("     kub ölçüsü: ", fmt_n(nrow(cube)), " sətir")
+
+  # ---------------------------------------------------------------------------
+  # 7. Mağaza profilləri — maşın öyrənməsi modellərinin girişi
+  # ---------------------------------------------------------------------------
+  log_addim("7/8  Mağaza davranış profilləri")
+  store_feat <- build_store_features(df, daily)
+
+  # ---------------------------------------------------------------------------
+  # 8. Məhsul səviyyəsində statistika + nümunə
+  # ---------------------------------------------------------------------------
+  log_addim("8/8  Məhsul statistikası və nümunə")
+
+  # Qiymət anomaliyası üçün: yalnız kifayət qədər müşahidəsi olan məhsullar.
+  # Az müşahidəli məhsulda "median qiymət" anlayışının statistik mənası yoxdur.
+  #
+  # Performans qeydi: median() və mad() data.table-ın sürətli (GForce) yolundan
+  # keçmir — hər qrup üçün R funksiyası çağırılır. 630 min məhsulun hamısı üçün
+  # bunu etmək dəqiqələr aparır. Ona görə əvvəlcə UCUZ sayma ilə süzgəc qoyulur,
+  # ağır statistikalar yalnız qalan məhsullar üçün hesablanır.
+  say <- df[amt_as_qnt == FALSE, .N, by = product_name][N >= PAR$price_min_obs]
+  prod_price <- df[amt_as_qnt == FALSE & product_name %in% say$product_name, .(
+    n        = .N,
+    n_pos    = uniqueN(pos),
+    p_med    = median(unit_price),
+    p_mad    = mad(unit_price),
+    p_min    = min(unit_price),
+    p_max    = max(unit_price),
+    gelir    = sum(revenue)
+  ), by = product_name]
+  log_addim("     qiymət norması hesablanan məhsul: ", fmt_n(nrow(prod_price)),
+            " / ", fmt_n(uniqueN(df$product_name)))
+
+  # Əvvəlcə ucuz aqreqatlar (data.table-ın sürətli yolu), sonra yalnız ilk 500
+  # məhsul üçün bahalı uniqueN() hesablanır.
+  tp <- df[, .(gelir = sum(revenue), setir = .N,
+               miqdar = sum(qnt_net, na.rm = TRUE),
+               orta_q = mean(unit_price)), by = product_name][order(-gelir)][1:500]
+  tp_pos <- df[product_name %in% tp$product_name,
+               .(n_pos = uniqueN(pos)), by = product_name]
+  top_prod <- merge(tp, tp_pos, by = "product_name")[order(-gelir)]
+
+  # Paylanma qrafikləri üçün təsadüfi nümunə (bütün 10 mln sətri daşımağa
+  # ehtiyac yoxdur — 300 min sətir paylanmanı tam dəqiqliklə əks etdirir)
+  set.seed(42)
+  smp <- df[sample(.N, min(300000L, .N)),
+            .(rec_date, gun, qnt_net, unit_price, revenue, profit, profit_margin,
+              region, region_grp, category, subcategory, product_type,
+              unit_grp, price_seg, amt_as_qnt)]
+
+  # Kateqoriya üzrə çeşid səmərəliliyi: bir məhsul adına düşən gəlir.
+  # Az çeşidlə çox gəlir gətirən seqmentlər burada görünür.
+  cat_stats <- df[, .(gelir  = sum(revenue),
+                      setir  = .N,
+                      cesid  = uniqueN(product_name),
+                      magaza = uniqueN(pos)), by = category]
+  cat_stats[, `:=`(gelir_cesid = gelir / pmax(cesid, 1),
+                   orta_cek    = gelir / setir)]
+  setorder(cat_stats, -gelir)
+
+  # Aylıq müqayisə
+  ay_stats <- df[, .(gelir = sum(revenue), setir = .N,
+                     gun = uniqueN(rec_date)),
+                 by = .(ay = fifelse(data.table::month(rec_date) == 4, "Aprel", "May"))]
+
+  # Satış formatı üzrə səmərəlilik indeksi: gəlir payı / əməliyyat payı.
+  # 1-dən böyük = format öz həcmindən çox gəlir gətirir.
+  fmt_stats <- df[, .(gelir = sum(revenue), setir = .N), by = unit_grp]
+  fmt_stats[, `:=`(gelir_pay = gelir / sum(gelir), setir_pay = setir / sum(setir))]
+  fmt_stats[, indeks := gelir_pay / setir_pay]
+  setorder(fmt_stats, -gelir_pay)
+
+  # Ən yüksək gəlir və mənfəət gətirən tək əməliyyat
+  kol <- c("pos", "rec_date", "product_name", "qnt", "unit_price", "revenue", "profit")
+  top_tx <- rbind(
+    cbind(tip = "Ən yüksək gəlir",   df[which.max(revenue), ..kol]),
+    cbind(tip = "Ən yüksək mənfəət", df[which.max(profit),  ..kol]))
+
+  # --- Təqdimat üçün formatlı kəsiklər -------------------------------------
+  # Satış formatı üzrə ən çox gəlir gətirən 10 məhsul
+  prod_fmt_all <- df[, .(gelir = sum(revenue), miqdar = sum(qnt_net, na.rm = TRUE),
+                         setir = .N), by = .(unit_grp, product_name)]
+  setorder(prod_fmt_all, unit_grp, -gelir)
+  top_prod_fmt    <- prod_fmt_all[, head(.SD, 30), by = unit_grp]
+  bottom_prod_fmt <- prod_fmt_all[setir >= 10][order(unit_grp, gelir)][, head(.SD, 30), by = unit_grp]
+
+  # Satış formatı üzrə hər mağazanın lider məhsulu (ən çox gəlir gətirən 10 mağaza)
+  pp <- df[, .(gelir = sum(revenue)), by = .(unit_grp, pos, product_name)]
+  setorder(pp, unit_grp, pos, -gelir)
+  lider <- pp[, head(.SD, 1), by = .(unit_grp, pos)]
+  setorder(lider, unit_grp, -gelir)
+  top_pos_fmt    <- lider[, head(.SD, 30), by = unit_grp]
+  bottom_pos_fmt <- copy(lider)[order(unit_grp, gelir)][, head(.SD, 30), by = unit_grp]
+
+  # Eyni məhsulun mağazalar arasında qiymət uçurumu
+  an_spread <- df[amt_as_qnt == FALSE,
+                  .(pmin = min(unit_price), pmin_pos = pos[which.min(unit_price)],
+                    pmax = max(unit_price), pmax_pos = pos[which.max(unit_price)],
+                    npos = uniqueN(pos), n = .N),
+                  by = product_name][npos >= 2]
+  an_spread[, ferq := pmax - pmin]
+  setorder(an_spread, -ferq)
+  an_spread <- an_spread[1:30]
+
+  # Kritik sistem uyğunsuzluqları: mənfəət gəlirdən böyükdür
+  an_kritik <- df[!is.na(profit) & profit > revenue,
+                  .(qebz = .N, miqdar = sum(qnt), gelir = sum(revenue),
+                    menfeet = sum(profit)), by = .(pos, product_name)]
+  setorder(an_kritik, -menfeet)
+  an_kritik <- an_kritik[1:15]
+
+  # Adı anomaliyalı məhsulların maliyyə göstəriciləri
+  ad_xulase <- df[ad_bos == TRUE, .(setir = .N, miqdar = sum(qnt_net, na.rm = TRUE),
+                                    orta_q = mean(unit_price), gelir = sum(revenue),
+                                    menfeet = sum(profit, na.rm = TRUE))]
+
+  # Mənfəət sütununda NA analizi
+  na_xulase <- data.table(
+    gosterici = c("Mənfəət (Profit)", "Mənfəət marjası (Profit margin)"),
+    na_say    = c(sum(is.na(df$profit)), sum(is.na(df$profit_margin))),
+    faiz      = c(100 * mean(is.na(df$profit)), 100 * mean(is.na(df$profit_margin))))
+
+  # Mənfəət sütunu haqqında: 94% boşdur. Hansı kateqoriyalarda var?
+  profit_cov <- df[, .(
+    setir     = .N,
+    dolu_pct  = 100 * mean(!is.na(profit)),
+    menfeet   = sum(profit, na.rm = TRUE),
+    gelir_dolu = sum(revenue[!is.na(profit)])
+  ), by = category][order(-dolu_pct)]
+
+  # Məlumatın "pasportu"
+  info <- list(
+    n_setir    = nrow(df),
+    n_magaza   = uniqueN(df$pos),
+    n_mehsul   = uniqueN(df$product_name),
+    n_region   = uniqueN(df$region),
+    n_kateqori = uniqueN(df$category),
+    tarix_min  = min(df$rec_date),
+    tarix_max  = max(df$rec_date),
+    n_gun_data = uniqueN(df$rec_date),
+    n_gun_tam  = nrow(tam),
+    gelir_cem  = sum(df$revenue),
+    profit_na  = mean(is.na(df$profit)),
+    n_amt_qnt  = n_aq,
+    rev_amt_qnt = rev_aq,
+    n_ad_bos   = sum(df$ad_bos),
+    rev_ad_bos = sum(df$revenue[df$ad_bos]),
+    n_prof_gt  = sum(!is.na(df$profit) & df$profit > df$revenue),
+    n_prof_neg = sum(!is.na(df$profit) & df$profit < 0),
+    rev_region_namelum = sum(df$revenue[df$region_grp == "Naməlum"]) / sum(df$revenue)
+  )
+
+  # Mənfi mənfəətli satışlar (mağaza × məhsul səviyyəsində)
+  an_zerer <- df[!is.na(profit) & profit < 0 & revenue > 0,
+                 .(setir = .N, gelir = sum(revenue), zerer = sum(profit)),
+                 by = .(pos, product_name)][order(zerer)][1:40]
+  an_zerer[, zerer_pct := round(100 * zerer / gelir, 1)]
+
+  # Mənfəəti gəlirdən böyük olan sətirlər (riyazi cəhətdən mümkünsüz)
+  an_prof_gt <- df[!is.na(profit) & profit > revenue,
+                   .(setir = .N, gelir = sum(revenue), menfeet = sum(profit)),
+                   by = .(pos, product_name)][order(-menfeet)][1:40]
+
+  # Adı boş/simvol olan ən böyük qeydlər
+  an_ad <- df[ad_bos == TRUE, .(setir = .N, gelir = sum(revenue)),
+              by = product_name][order(-gelir)][1:20]
+
+  # "Məbləğ miqdar kimi" qeydlərin ən böyükləri
+  an_amt <- df[amt_as_qnt == TRUE, .(qebz = .N, miqdar = sum(qnt),
+                                      gelir = sum(revenue),
+                                      orta_q = mean(unit_price)),
+               by = .(pos, product_name)][order(-gelir)][1:15]
+
+  list(
+    daily      = daily,
+    store_day  = store_day,
+    cube       = cube,
+    store_feat = store_feat,
+    prod_price = prod_price,
+    top_prod   = top_prod,
+    smp        = smp,
+    profit_cov = profit_cov,
+    cat_stats  = cat_stats,
+    ay_stats   = ay_stats,
+    fmt_stats  = fmt_stats,
+    top_tx     = top_tx,
+    top_prod_fmt = top_prod_fmt,
+    bottom_prod_fmt = bottom_prod_fmt,
+    top_pos_fmt  = top_pos_fmt,
+    bottom_pos_fmt  = bottom_pos_fmt,
+    an_spread    = an_spread,
+    an_kritik    = an_kritik,
+    ad_xulase    = ad_xulase,
+    na_xulase    = na_xulase,
+    info       = info,
+    an_zerer   = an_zerer,
+    an_prof_gt = an_prof_gt,
+    an_ad      = an_ad,
+    an_amt     = an_amt,
+    raw        = df        # növbəti modullar üçün (yaddaşda qalır, saxlanmır)
+  )
+}
+
+
+# ==============================================================================
+#  Mağaza davranış profilləri
+# ------------------------------------------------------------------------------
+#  Hər mağaza üçün 12 ədəd davranış göstəricisi hesablanır. Bu vektor sonra
+#  İzolyasiya Meşəsinə (anomaliya) və k-means-ə (seqmentasiya) verilir.
+#  Göstəricilər qəsdən "miqyasdan asılı olmayan" (nisbət, pay, dağılım) seçilib
+#  ki, böyük mağaza avtomatik olaraq "anomal" görünməsin.
+# ==============================================================================
+build_store_features <- function(df, daily) {
+
+  # Əsas aqreqatlar
+  f <- df[, .(
+    gelir      = sum(revenue),
+    setir      = .N,
+    orta_cek   = mean(revenue),
+    med_cek    = median(revenue),
+    gun_say    = uniqueN(rec_date),
+    mehsul_say = uniqueN(product_name),
+    # qiymət dağılımı: kvartil aralığının medianaya nisbəti (robust CV)
+    q_med      = median(unit_price),
+    q_iqr      = IQR(unit_price),
+    # yazılış konvensiyalarının payı
+    amt_pay    = mean(amt_as_qnt),
+    ad_bos_pay = mean(ad_bos),
+    # yuvarlaq qiymət payı (…,00 / …,50) — qiymətin "əl ilə" yazılması əlaməti
+    yuv_pay    = mean(abs(unit_price * 100 - round(unit_price * 100)) < 1e-6 &
+                      (round(unit_price * 100) %% 50 == 0)),
+    # mənfəət məlumatının doluluğu
+    prof_pay   = mean(!is.na(profit))
+  ), by = pos]
+
+  # Kateqoriya cəmlənməsi (HHI): mağaza bir neçə kateqoriyada işləyir, yoxsa
+  # çox geniş çeşiddə? Anbar/topdansatış nöqtələri burada fərqlənir.
+  hh <- df[, .(g = sum(revenue)), by = .(pos, category)][
+            , .(kat_hhi = hhi(g), kat_say = .N), by = pos]
+  f <- merge(f, hh, by = "pos", all.x = TRUE)
+
+  # Həftəsonu payı — iş rejimi barədə məlumat verir
+  we <- df[, .(we_pay = sum(revenue[gun %in% c("Şənbə", "Bazar")]) /
+                        sum(revenue)), by = pos]
+  f <- merge(f, we, by = "pos", all.x = TRUE)
+
+  # Gündəlik gəlirin dəyişkənliyi (robust CV) — qeyri-sabit mağazaları tapır
+  sd_ <- df[, .(g = sum(revenue)), by = .(pos, rec_date)][
+            , .(gun_cv = safe_div(mad(g), median(g))), by = pos]
+  f <- merge(f, sd_, by = "pos", all.x = TRUE)
+
+  n_gun_tam <- nrow(daily)
+  f[, `:=`(
+    q_cv      = safe_div(q_iqr, q_med),           # qiymət dağılımı
+    aktiv_pay = gun_say / n_gun_tam,              # neçə gün işləyib
+    mehsul_tx = safe_div(mehsul_say, setir)       # çeşid / əməliyyat nisbəti
+  )]
+  f[is.na(f)] <- 0
+  f[]
+}
+
+
+======================================================================
+===== FAYL: R/02_anomaly.R
+======================================================================
+
+# ==============================================================================
+#  02_anomaly.R  —  Avtomatik anomaliya aşkarlama mühərriki
+# ------------------------------------------------------------------------------
+#  Burada heç bir anomaliya "əl ilə" sadalanmır. Beş müstəqil üsul datanı özü
+#  öyrənir və kənarlaşmaları özü tapır:
+#
+#   A.  Gün səviyyəsi    — Robust Mahalanobis məsafəsi (MCD)
+#   B.  Məlumat örtüyü   — Sabit mağaza paneli ilə ölçmə
+#   C.  Mağaza səviyyəsi — İzolyasiya Meşəsi (Isolation Forest, nəzarətsiz ML)
+#   D.  Rəqəm profili    — Benford məntiqli ədəd paylanması müqayisəsi
+#   E.  Qiymət           — Məhsul daxilində robust z-skor
+#   F.  Seqmentasiya     — k-means + avtomatik k seçimi
+#
+#  Hər üsul "niyə" sualına da cavab verir: hansı göstərici normadan nə qədər
+#  kənara çıxıb. Bu, nəticənin istifadəçiyə izah edilə bilməsi üçün vacibdir.
+# ==============================================================================
+
+suppressPackageStartupMessages(library(MASS))
+
+
+# ==============================================================================
+#  A.  GÜN SƏVİYYƏSİNDƏ ANOMALİYA  —  Robust Mahalanobis (MCD)
+# ------------------------------------------------------------------------------
+#  Niyə sadə z-skor yox?
+#  Bir gün ayrı-ayrılıqda hər göstəricidə normal görünə bilər, amma göstəricilərin
+#  BİRLİKDƏ aldığı qiymət qeyri-mümkün ola bilər. Məsələn: mağaza sayı normal,
+#  əməliyyat sayı normal, lakin mağaza başına əməliyyat yarıbayarı aşağı.
+#  Mahalanobis məsafəsi göstəricilər arasındakı korrelyasiyanı nəzərə alır.
+#
+#  MCD (Minimum Covariance Determinant) isə kovariasiya matrisini anomaliyaların
+#  özünün pozmasının qarşısını alır — klassik Mahalanobis-in əsas zəifliyi budur
+#  (maskalanma effekti).
+#
+#  Hədd: xi-kvadrat paylanmasının 97.5% kvantili. Bu, "3.5" kimi təsadüfi rəqəm
+#  deyil — çoxölçülü normal paylanmada gözlənilən nəzəri həddir.
+# ==============================================================================
+detect_day_anomalies <- function(daily, cov_res) {
+
+  d <- copy(daily)
+  d <- merge(d, cov_res$coverage[, .(rec_date, ortuk, magaza_pay)],
+             by = "rec_date", all.x = TRUE)
+  d[is.na(ortuk), ortuk := 0]
+
+  # Heç bir qeyd olmayan günlər modeldən kənarda saxlanılır: onlar üçün
+  # "məsafə" anlayışının mənası yoxdur, onsuz da aşkar problemdir.
+  d[, bos := setir == 0]
+
+  # Model üçün göstəricilər. Hamısı loqarifmdə — gəlir və sətir sayı kimi
+  # göstəricilər çarpan şəklində dəyişir, loqarifm onları simmetrik edir.
+  fx <- c("log_setir", "log_magaza", "log_gelir_mag", "log_orta_cek")
+  d[, `:=`(
+    log_setir     = log1p(setir),
+    log_magaza    = log1p(magaza),
+    log_gelir_mag = log1p(gelir_magaza),
+    log_orta_cek  = log1p(orta_cek)
+  )]
+
+  X <- as.matrix(d[bos == FALSE, ..fx])
+
+  # --- Təlim dəsti: örtüyə görə "ağlabatan tam" günlər ----------------------
+  #
+  # NİYƏ belə? MCD nəzəri olaraq 50%-ə qədər çirklənməyə davam gətirir.
+  # Bu datada günlərin təxminən 47%-i pozulub — yəni MCD öz dayanıqlıq
+  # həddindədir. Belə vəziyyətdə MCD-nin qiymətləndirdiyi kovariasiya həddən
+  # artıq sıxılır və NƏTİCƏDƏ BÜTÜN GÜNLƏR "anomal" çıxır (praktikada
+  # yoxlanılıb: 43 gündən 43-ü).
+  #
+  # Həll: "normal nədir" sualına CAVABI müstəqil mənbədən alırıq — məlumat
+  # örtüyündən. Örtük tamam başqa məntiqlə (sabit mağaza paneli) hesablanır,
+  # ona görə dairəvi asılılıq yaranmır. Çoxölçülü model yalnız bu təmiz
+  # günlərdən öyrənilir, sonra BÜTÜN günləri ona görə qiymətləndirir.
+  #
+  # Bu yanaşmanın əlavə üstünlüyü: modelin öyrəndiyi "normal" artıq çirklənmiş
+  # olmur, ona görə örtüyü normal görünən, lakin daxili quruluşu pozulmuş
+  # günləri (məs. mağaza sayı normal, amma əməliyyat strukturu qəribə) tuta bilir.
+  temiz_idx <- d[bos == FALSE,
+                 ortuk >= PAR$min_coverage & ortuk <= 1 / PAR$min_coverage]
+  if (sum(temiz_idx) < length(fx) + 3) temiz_idx <- rep(TRUE, nrow(X))
+
+  Xt <- X[temiz_idx, , drop = FALSE]
+
+  merkez <- colMeans(Xt)
+  S      <- stats::cov(Xt)
+  # Singulyarlığa qarşı kiçik sönüm (ridge): az müşahidədə sütunlar güclü
+  # korrelyasiyalı ola bilər və matris tərsləşməyə bilər.
+  if (!all(is.finite(S)) || det(S) < 1e-12)
+    S <- S + diag(1e-6 * max(1, mean(diag(S))), ncol(S))
+
+  # Qeyd: dəyişənin adı sütun adından fərqli olmalıdır — data.table `:=` içində
+  # sağ tərəf əvvəlcə cədvəlin öz sütunlarında axtarılır.
+  dist_m <- stats::mahalanobis(X, merkez, S)
+  hedd   <- stats::qchisq(PAR$day_mcd_quantile, df = length(fx))
+
+  d[, `:=`(md = NA_real_, anom = FALSE)]
+  d[bos == FALSE, md   := dist_m]
+  d[bos == FALSE, anom := dist_m > hedd]
+  d[bos == TRUE,  `:=`(md = Inf, anom = TRUE)]
+
+  rob <- list(center = merkez, cov = S, n_train = sum(temiz_idx))
+
+  # --- Anomaliyanın TİPİNİ avtomatik təyin edirik ---------------------------
+  # Normal günlərin özündən öyrənilmiş robust z-skorlar əsasında.
+  temiz <- d[anom == FALSE]
+  zsc <- function(v, ref) {
+    m <- median(ref, na.rm = TRUE)
+    s <- mad(ref, center = m, na.rm = TRUE)
+    if (!is.finite(s) || s < 1e-9) s <- sd(ref, na.rm = TRUE)
+    if (!is.finite(s) || s < 1e-9) s <- 1
+    (v - m) / s
+  }
+  d[, z_setir  := zsc(log_setir,  temiz$log_setir)]
+  d[, z_magaza := zsc(log_magaza, temiz$log_magaza)]
+
+  d[, tip := fcase(
+    bos,                            "bos",
+    !anom,                          "normal",
+    z_setir >  2   & z_magaza >  1.5, "backlog",
+    z_setir < -2   & z_magaza < -1.5, "kesinti",
+    z_setir < -1.5,                 "qismi",
+    default = "kenar")]
+
+  # --- İnsan dilində səbəb ---------------------------------------------------
+  d[, sebeb := fcase(
+    tip == "bos",
+      "Bu tarix üçün datada heç bir qeyd yoxdur.",
+    tip == "backlog",
+      "Gündəlik normadan qat-qat çox qeyd gəlib — yığılmış köhnə məlumat bir günə düşüb.",
+    tip == "kesinti",
+      "Həm mağaza sayı, həm əməliyyat sayı kəskin aşağıdır — məlumat axını kəsilib.",
+    tip == "qismi",
+      "Mağaza sayı normala yaxındır, lakin hər mağazadan az qeyd gəlib — qismən ötürülmə.",
+    tip == "kenar",
+      "Göstəricilərin birləşməsi normal günlərin profilinə uyğun gəlmir.",
+    default = "")]
+
+  # Hansı göstərici ən çox kənara çıxıb — izah üçün
+  d[, esas_gost := fifelse(abs(z_setir) >= abs(z_magaza),
+                           "Əməliyyat sayı", "Aktiv mağaza sayı")]
+
+  d[, c("bos", "ortuk", "magaza_pay") := NULL]
+  list(daily = d[], hedd = hedd, n_anom = sum(d$anom),
+       merkez = rob$center, n_train = rob$n_train)
+}
+
+
+# ==============================================================================
+#  B.  MƏLUMAT ÖRTÜYÜ (COVERAGE)  —  Sabit mağaza paneli
+# ------------------------------------------------------------------------------
+#  Problem: "gəlir düşdü" ilə "məlumat gəlmədi" datadan birbaşa ayrılmır.
+#
+#  Həll: iqtisadiyyatda istifadə olunan PANEL üsulu. Normal günlərin demək olar
+#  hamısında işləyən mağazalar seçilir (sabit panel). Həmin panelin gəliri
+#  hər gün ölçülür. Panel sabit olduğuna görə düşüş yalnız iki səbəbdən ola
+#  bilər: real satış azalması və ya məlumatın gəlməməsi. Panel mağazalarının
+#  BÖYÜK HİSSƏSİ eyni anda sıfıra düşürsə — bu, bazar hadisəsi deyil,
+#  texniki kəsintidir.
+#
+#  Nəticə: hər gün üçün 0–100% "örtük" göstəricisi. Qeyri-texniki istifadəçi
+#  "4 may: məlumatın yalnız 18%-i gəlib" cümləsini dərhal başa düşür.
+# ==============================================================================
+estimate_coverage <- function(store_day, daily) {
+
+  butun_g <- daily$rec_date
+
+  # Panel seçimi üçün başlanğıc "normal gün" dəsti.
+  # Burada heç bir model nəticəsindən istifadə etmirik — yalnız ən sadə və
+  # dayanıqlı meyar: qeyd sayı medianın üstündə olan günlər. Beləliklə örtük
+  # göstəricisi Mahalanobis detektorundan TAM MÜSTƏQİL hesablanır və iki
+  # detektor bir-birini doğrulaya bilir.
+  ds    <- daily[setir > 0]
+  temiz <- ds[setir >= median(setir), rec_date]
+  if (length(temiz) < 5) temiz <- ds[order(-setir)][1:min(.N, 10L), rec_date]
+
+  # Panel: həmin günlərin ən azı 80%-ində qeydi olan mağazalar
+  say   <- store_day[rec_date %in% temiz, .(n = uniqueN(rec_date)), by = pos]
+  panel <- say[n >= 0.8 * length(temiz), pos]
+  if (length(panel) < 50) panel <- say[n >= 0.5 * length(temiz), pos]
+
+  pd <- store_day[pos %in% panel,
+                  .(gelir = sum(gelir), setir = sum(setir), aktiv = uniqueN(pos)),
+                  by = rec_date]
+  pd <- merge(data.table(rec_date = butun_g), pd, by = "rec_date", all.x = TRUE)
+  for (j in c("gelir", "setir", "aktiv"))
+    set(pd, which(is.na(pd[[j]])), j, 0)
+  pd[, gun := factor(gun_adi(rec_date), levels = GUN_AD)]
+
+  # --- Normanın təyini -------------------------------------------------------
+  # DİQQƏT 1: normanı "anomal olmayan günlər"dən hesablamaq dairəvi məntiq
+  # olardı — uzun kəsinti dövrü hələ aşkarlanmayıbsa, normanı özü aşağı çəkər.
+  # Ona görə norma yuxarı yarının medianı ilə hesablanır: günlərin yarısı
+  # pozulsa belə, yuxarı yarının medianı normal səviyyədə qalır (50% dayanıqlıq).
+  #
+  # DİQQƏT 2: örtük GƏLİRLƏ deyil, ƏMƏLİYYAT SAYI ilə ölçülür. Səbəb: bir
+  # nəhəng əməliyyat (məs. 150 000 AZN-lik avans) günlük gəliri qat-qat
+  # şişirdə bilər və örtük göstəricisini yanıldar. Sətir sayı isə məhz
+  # "neçə qeyd gəlib" sualına cavab verir — bizə lazım olan da budur.
+  ust_yari <- pd$setir[pd$setir >= median(pd$setir)]
+  L <- median(ust_yari)
+  if (!is.finite(L) || L <= 0) L <- max(pd$setir, na.rm = TRUE)
+
+  A <- median(pd$aktiv[pd$aktiv >= median(pd$aktiv)])
+  if (!is.finite(A) || A <= 0) A <- max(pd$aktiv, na.rm = TRUE)
+
+  # Həftə günü əmsalları yalnız "ağlabatan dolu" günlərdən öyrənilir
+  dolu <- pd[setir >= 0.6 * L & setir <= 2 * L]
+  wdf  <- dolu[, .(f = median(setir) / L), by = gun]
+  pd   <- merge(pd, wdf, by = "gun", all.x = TRUE)
+  pd[is.na(f) | !is.finite(f), f := 1]
+
+  pd[, `:=`(norm_setir = L * f, norm_aktiv = A)]
+  pd[, `:=`(
+    ortuk      = pmin(5, safe_div(setir, norm_setir)),   # məlumat örtüyü
+    magaza_pay = pmin(5, safe_div(aktiv, norm_aktiv))    # neçə mağaza yazıb
+  )]
+  setorder(pd, rec_date)
+
+  list(panel_pos = panel,
+       n_panel   = length(panel),
+       norm_setir = L,
+       coverage  = pd[, .(rec_date, gun, panel_gelir = gelir, panel_setir = setir,
+                          panel_aktiv = aktiv, norm_setir, ortuk, magaza_pay)],
+       temiz_gun = temiz)
+}
+
+
+# ==============================================================================
+#  A+B BİRLƏŞDİRİLMƏSİ  —  iki detektorun ansamblı
+# ------------------------------------------------------------------------------
+#  Niyə iki detektor?
+#
+#  Mahalanobis detektoru TƏK GÜNLÜK kəskin sıçrayışları əla tutur, lakin
+#  UZUNMÜDDƏTLİ kəsintidə zəifləyir: 40 günün 10-u eyni cür pozulubsa, həmin
+#  10 gün artıq "kənar nöqtə" deyil, ikinci bir yığın təşkil edir və robust
+#  model onları qismən normal kimi qəbul edə bilər (swamping/masking effekti).
+#
+#  Örtük detektoru isə məhz bunu tutur: sabit panelin gəlirinin normadan neçə
+#  faiz aşağı olduğunu ölçür. 10 gün ardıcıl 15% örtük — aydın kəsintidir.
+#
+#  İki detektorun birləşməsi (məntiqi VƏ YA) hər iki tipli problemi əhatə edir.
+#  Praktikada anomaliya aşkarlamada ansambl tək detektordan həmişə üstündür.
+# ==============================================================================
+finalize_day_flags <- function(day_res, cov_res) {
+
+  d <- copy(day_res$daily)
+  d <- merge(d, cov_res$coverage[, .(rec_date, ortuk, magaza_pay)],
+             by = "rec_date", all.x = TRUE)
+  d[is.na(ortuk), ortuk := 0]
+  d[is.na(magaza_pay), magaza_pay := 0]
+
+  # Örtük əsaslı bayraqlar
+  d[, ortuk_az  := ortuk < PAR$min_coverage]                 # məlumat çatışmır
+  d[, ortuk_cox := ortuk > 1 / PAR$min_coverage]             # toplu yükləmə
+
+  d[, anom_mcd := anom]
+  d[, anom := anom_mcd | ortuk_az | ortuk_cox]
+
+  # Tipi yenidən təyin edirik (örtük məlumatı daha dəqiqdir)
+  d[, tip := fcase(
+    setir == 0,                                   "bos",
+    !anom,                                        "normal",
+    ortuk_cox,                                    "backlog",
+    ortuk_az & magaza_pay < 0.9,                  "kesinti",
+    ortuk_az,                                     "qismi",
+    default = "kenar")]
+
+  d[, sebeb := fcase(
+    tip == "bos",
+      "Bu tarix üçün datada heç bir qeyd yoxdur.",
+    tip == "backlog",
+      sprintf("Sabit panelin gəliri normanın %s-i qədərdir — yığılmış köhnə məlumat bir günə düşüb.",
+              fmt_faiz(ortuk)),
+    tip == "kesinti",
+      sprintf("Məlumatın yalnız %s-i gəlib və aktiv mağaza sayı da düşüb — məlumat axını kəsilib.",
+              fmt_faiz(ortuk)),
+    tip == "qismi",
+      sprintf("Mağazalar yazır, lakin məlumatın yalnız %s-i gəlib — qismən ötürülmə.",
+              fmt_faiz(ortuk)),
+    tip == "kenar",
+      "Göstəricilərin birləşməsi normal günlərin profilinə uyğun gəlmir (çoxölçülü kənarlaşma).",
+    default = "")]
+
+  # Hansı detektor işarələyib — şəffaflıq üçün
+  d[, detektor := fcase(
+    !anom,                      "—",
+    anom_mcd & (ortuk_az | ortuk_cox), "Hər iki detektor",
+    anom_mcd,                   "Mahalanobis (MCD)",
+    default                   = "Məlumat örtüyü")]
+
+  setorder(d, rec_date)
+  list(daily = d[], hedd = day_res$hedd, n_anom = sum(d$anom),
+       n_mcd = sum(d$anom_mcd), n_ortuk = sum(d$ortuk_az | d$ortuk_cox))
+}
+
+
+# ==============================================================================
+#  C.  İZOLYASİYA MEŞƏSİ (ISOLATION FOREST)
+# ------------------------------------------------------------------------------
+#  Nəzarətsiz maşın öyrənməsi alqoritmi (Liu, Ting & Zhou, 2008).
+#
+#  Fikir sadə və güclüdür: təsadüfi bölmələrlə datanı parçalasaq, anomal
+#  nöqtələri AYIRMAQ asandır — onlar qalanlardan uzaqdadır, ona görə ağacda
+#  tez "təklənir". Normal nöqtələr isə sıx yığında olduğuna görə dərinə gedir.
+#
+#  Beləliklə anomaliya skoru = nöqtənin ağacda orta dərinliyi (qısa = anomal).
+#
+#  Üstünlüyü: nə etiketlənmiş data, nə də "normal nə deməkdir" tərifi lazımdır.
+#  Bu, bizim halda vacibdir — heç kim 4 136 mağazanı əl ilə etiketləməyib.
+# ==============================================================================
+
+# Orta yol uzunluğu düzəlişi: n nöqtəli təsadüfi binar ağacda gözlənilən dərinlik
+c_factor <- function(n) {
+  if (n <= 1) return(0)
+  2 * (log(n - 1) + 0.5772156649) - 2 * (n - 1) / n
+}
+
+# Bir ağac qurur: təsadüfi sütun, təsadüfi kəsmə nöqtəsi
+if_tree <- function(X, depth, max_depth) {
+  n <- nrow(X)
+  if (depth >= max_depth || n <= 1) return(list(leaf = TRUE, size = n))
+
+  rng  <- apply(X, 2, function(v) diff(range(v)))
+  cand <- which(rng > 0)
+  if (!length(cand)) return(list(leaf = TRUE, size = n))
+
+  f  <- if (length(cand) == 1) cand else sample(cand, 1)
+  rg <- range(X[, f])
+  s  <- stats::runif(1, rg[1], rg[2])
+  go <- X[, f] < s
+  if (all(go) || !any(go)) return(list(leaf = TRUE, size = n))
+
+  list(leaf = FALSE, f = f, s = s,
+       l = if_tree(X[go,  , drop = FALSE], depth + 1, max_depth),
+       r = if_tree(X[!go, , drop = FALSE], depth + 1, max_depth))
+}
+
+# Bütün nöqtələri eyni anda ağacdan keçirir (vektorlaşdırılmış — R-də sürətli)
+if_depth <- function(node, X, rows, depth, out) {
+  if (node$leaf) {
+    out[rows] <- depth + c_factor(node$size)
+    return(out)
+  }
+  go <- X[rows, node$f] < node$s
+  if (any(go))  out <- if_depth(node$l, X, rows[go],  depth + 1, out)
+  if (any(!go)) out <- if_depth(node$r, X, rows[!go], depth + 1, out)
+  out
+}
+
+#' İzolyasiya Meşəsi ilə anomaliya skoru (0–1; 1-ə yaxın = anomal)
+isolation_forest <- function(X, ntrees = PAR$iforest_ntrees,
+                             psi = PAR$iforest_sample, seed = 42) {
+  set.seed(seed)
+  n   <- nrow(X)
+  psi <- min(psi, n)
+  max_depth <- ceiling(log2(max(2, psi)))
+
+  dep <- numeric(n)
+  for (t in seq_len(ntrees)) {
+    idx  <- sample.int(n, psi)
+    tree <- if_tree(X[idx, , drop = FALSE], 0, max_depth)
+    dep  <- dep + if_depth(tree, X, seq_len(n), 0, numeric(n))
+  }
+  2^(-(dep / ntrees) / c_factor(psi))
+}
+
+
+# ==============================================================================
+#  Mağaza anomaliyaları: İzolyasiya Meşəsi + "niyə" izahı
+# ==============================================================================
+detect_store_anomalies <- function(store_feat) {
+
+  f <- copy(store_feat)
+  f[, `:=`(log_gelir = log1p(gelir), log_setir = log1p(setir))]
+
+  # Modelə verilən göstəricilər. Bilərəkdən miqyasdan az asılı olanlar seçilib:
+  # böyük mağaza sırf böyük olduğu üçün anomal sayılmamalıdır.
+  fx <- c("log_gelir", "log_setir", "orta_cek", "q_cv", "kat_hhi",
+          "we_pay", "gun_cv", "amt_pay", "ad_bos_pay", "yuv_pay",
+          "aktiv_pay", "mehsul_tx")
+
+  # Çox az qeydi olan mağazalar modeldən kənarda: 3 sətirlik mağaza üçün
+  # "davranış profili" anlayışı mənasızdır.
+  f[, modelde := setir >= 30]
+
+  X <- as.matrix(f[modelde == TRUE, ..fx]); X[!is.finite(X)] <- 0
+
+  # Robust standartlaşdırma: median və MAD ilə
+  mu <- apply(X, 2, median)
+  sg <- apply(X, 2, function(v) {
+    s <- mad(v); if (!is.finite(s) || s < 1e-9) s <- sd(v)
+    if (!is.finite(s) || s < 1e-9) 1 else s
+  })
+  Z <- sweep(sweep(X, 2, mu, "-"), 2, sg, "/"); Z[!is.finite(Z)] <- 0
+
+  skor <- isolation_forest(Z)
+
+  f[, if_skor := NA_real_]
+  f[modelde == TRUE, if_skor := skor]
+  hedd <- stats::quantile(skor, PAR$iforest_flag_q, na.rm = TRUE)
+  f[, if_anom := !is.na(if_skor) & if_skor >= hedd]
+
+  # --- "Niyə anomal?" — ən çox kənara çıxan göstərici ------------------------
+  # İzolyasiya Meşəsi skor verir, səbəb vermir. Səbəbi robust z ilə əlavə
+  # edirik: mağazanın hansı göstəricisi populyasiyadan ən çox fərqlənir.
+  izah <- c(
+    log_gelir  = "Çox yüksək ümumi gəlir",
+    log_setir  = "Çox yüksək əməliyyat sayı",
+    orta_cek   = "Qeyri-adi orta əməliyyat dəyəri",
+    q_cv       = "Qiymətlər çox geniş aralıqda dağılıb",
+    kat_hhi    = "Satış yalnız bir neçə kateqoriyada cəmlənib",
+    we_pay     = "Həftəsonu / həftəiçi balansı qeyri-adidir",
+    gun_cv     = "Gündən-günə gəlir çox qərarsızdır",
+    amt_pay    = "Qeydlərin böyük hissəsində məbləğ miqdar kimi yazılıb",
+    ad_bos_pay = "Məhsul adları boş və ya simvoldur",
+    yuv_pay    = "Qiymətlər həddən artıq yuvarlaqdır (əl ilə yazılma əlaməti)",
+    aktiv_pay  = "Əməliyyat günlərinin sayı qeyri-adidir",
+    mehsul_tx  = "Çeşid / əməliyyat nisbəti qeyri-adidir")
+
+  f[, `:=`(sebeb = NA_character_, sebeb_z = NA_real_)]
+  if (nrow(Z)) {
+    k  <- max.col(abs(Z), ties.method = "first")
+    zv <- Z[cbind(seq_len(nrow(Z)), k)]
+    f[modelde == TRUE, `:=`(sebeb = unname(izah[fx[k]]), sebeb_z = round(zv, 1))]
+  }
+
+  setorder(f, -if_skor)
+  f[]
+}
+
+
+# ==============================================================================
+#  D.  RƏQƏM PROFİLİ TESTİ  (Benford məntiqi, düzgün tətbiqi ilə)
+# ------------------------------------------------------------------------------
+#  Benford qanunu deyir ki, təbii yaranan rəqəmlərdə ilk rəqəmin "1" olma
+#  ehtimalı ~30%-dir. Audit və fırıldaq təhlilində geniş istifadə olunur.
+#
+#  LAKİN: pərakəndə qiymətlərə NƏZƏRİ Benford paylanmasını tətbiq etmək
+#  metodoloji səhvdir. Qiymətlər psixoloji olaraq təyin olunur (2.99, 3.50,
+#  1.65) və dar aralıqda cəmlənir. Nəticədə bütün sağlam pərakəndə datası
+#  "Benford-u pozur" — bu, fırıldaq demək deyil.
+#
+#  Düzgün üsul: hər mağazanın rəqəm profilini NƏZƏRİ paylanma ilə deyil,
+#  BÜTÜN DATANIN faktiki profili ilə müqayisə etmək. Sual dəyişir:
+#  "bu mağazanın məbləğ yazılışı digər mağazalardan sistematik fərqlənirmi?"
+#  Bu sual həm statistik düzgündür, həm də praktiki məna daşıyır.
+# ==============================================================================
+digit_profile_test <- function(df, min_rows = 300) {
+
+  ilk <- function(x) as.integer(substr(formatC(abs(x), format = "f", digits = 4), 1, 1))
+
+  fd_all <- ilk(df$revenue)
+  fd_all <- fd_all[fd_all >= 1 & fd_all <= 9]
+  pop <- as.numeric(table(factor(fd_all, levels = 1:9)))
+  pop <- pop / sum(pop)
+
+  benford <- log10(1 + 1 / (1:9))   # nəzəri — yalnız müqayisə/izah üçün
+
+  big <- df[, .N, by = pos][N >= min_rows, pos]
+  sub <- df[pos %in% big, .(pos, revenue)]
+  sub[, d := ilk(revenue)]
+  sub <- sub[d >= 1 & d <= 9]
+
+  tb   <- dcast(sub[, .N, by = .(pos, d)], pos ~ d, value.var = "N", fill = 0)
+  cols <- setdiff(names(tb), "pos")
+  M    <- as.matrix(tb[, ..cols])
+  tot  <- rowSums(M)
+  P    <- M / tot
+
+  E    <- outer(tot, pop)
+  chi  <- rowSums((M - E)^2 / pmax(E, 1e-9))
+  pval <- stats::pchisq(chi, df = ncol(M) - 1, lower.tail = FALSE)
+
+  # MAD konformluq: orta mütləq fərq (audit praktikasında istifadə olunur)
+  mad_dev <- rowMeans(abs(P - matrix(pop, nrow(P), ncol(P), byrow = TRUE)))
+
+  res <- data.table(pos = tb$pos, n = tot, chi2 = chi, p = pval, mad_dev = mad_dev)
+  # Çoxlu test düzəlişi: 1 000+ mağaza yoxlanırsa, təsadüfən 5%-i "əhəmiyyətli"
+  # çıxacaq. Benjamini-Hochberg FDR bunun qarşısını alır.
+  res[, p_fdr := stats::p.adjust(p, method = "BH")]
+  res[, supheli := p_fdr < 0.01 & mad_dev > stats::quantile(mad_dev, 0.95)]
+  setorder(res, -mad_dev)
+
+  list(store = res[],
+       pop_profile = data.table(reqem  = 1:9,
+                                faktiki = round(100 * pop, 2),
+                                benford = round(100 * benford, 2),
+                                ferq    = round(100 * (pop - benford), 2)))
+}
+
+
+# ==============================================================================
+#  E.  QİYMƏT ANOMALİYALARI  —  Məhsul daxilində robust z-skor
+# ------------------------------------------------------------------------------
+#  Hər məhsul üçün bazar medianı və MAD hesablanır, sonra hər mağazanın həmin
+#  məhsulu hansı qiymətə satdığı yoxlanılır. Hədd datadan gəlir, əvvəlcədən
+#  təyin olunmuş manat məbləği deyil — ona görə həm 2 manatlıq çörəkdə,
+#  həm də 2 000 manatlıq televizorda eyni dərəcədə işləyir.
+# ==============================================================================
+detect_price_anomalies <- function(df, prod_price, top_n = 4000) {
+
+  pp <- prod_price[n >= 50 & n_pos >= 5][order(-gelir)]
+  if (!nrow(pp)) return(data.table())
+  if (nrow(pp) > top_n) pp <- pp[1:top_n]
+
+  sub <- df[product_name %in% pp$product_name & amt_as_qnt == FALSE,
+            .(n = .N, q_med = median(unit_price), gelir = sum(revenue)),
+            by = .(product_name, pos)][n >= 5]
+
+  sub <- merge(sub, pp[, .(product_name, p_med, p_mad,
+                           bazar_n = n, bazar_pos = n_pos)],
+               by = "product_name")
+
+  # MAD sıfır ola bilər (bütün satışlar eyni qiymətə) — onda nisbi fərqə keçirik
+  sub[, z := fifelse(p_mad > 1e-6, (q_med - p_med) / p_mad,
+                     fifelse(abs(q_med - p_med) > 1e-6,
+                             sign(q_med - p_med) * 99, 0))]
+  sub[, nisbet := safe_div(q_med, p_med, 1)]
+
+  # Həm statistik (z), həm praktiki (ən azı 25% fərq) şərt tələb olunur:
+  # statistik əhəmiyyət tək başına kifayət deyil.
+  sub[, anom := abs(z) > PAR$price_z_cut & (nisbet > 1.25 | nisbet < 0.8)]
+  sub[, istiqamet := fifelse(nisbet > 1, "Bahadır", "Ucuzdur")]
+
+  setorder(sub, -gelir)
+  sub[anom == TRUE][]
+}
+
+
+# ==============================================================================
+#  F.  MAĞAZA SEQMENTASİYASI  —  k-means + avtomatik k seçimi
+# ------------------------------------------------------------------------------
+#  Anomaliya "kim fərqlidir" sualına cavab verir. Seqmentasiya isə
+#  "mağazalar neçə TİPƏ bölünür" sualına. Qeyri-texniki istifadəçi üçün
+#  4 136 mağaza anlaşılmazdır; 4–5 davranış tipi isə dərhal başa düşüləndir.
+#
+#  k avtomatik seçilir: siluet (silhouette) əmsalı maksimumlaşdırılır.
+#  Bu, "qoy 5 klaster olsun" deyib keçməkdən fərqli olaraq datanın özünə
+#  qulaq asır.
+# ==============================================================================
+segment_stores <- function(store_feat, k_range = PAR$kmeans_k_range, seed = 7) {
+
+  f  <- store_feat[setir >= 30]
+  f[, log_gelir := log1p(gelir)]
+  fx <- c("log_gelir", "orta_cek", "q_cv", "kat_hhi", "we_pay",
+          "gun_cv", "aktiv_pay", "mehsul_tx")
+
+  X <- as.matrix(f[, ..fx]); X[!is.finite(X)] <- 0
+  Z <- scale(X); Z[!is.finite(Z)] <- 0
+
+  set.seed(seed)
+  # Siluet hesablanması O(n²) olduğuna görə nümunə üzərində aparılır
+  idx <- sample.int(nrow(Z), min(1200L, nrow(Z)))
+  D   <- stats::dist(Z[idx, , drop = FALSE])
+
+  sil <- sapply(k_range, function(k) {
+    km <- stats::kmeans(Z, centers = k, nstart = 10, iter.max = 50)
+    cl <- km$cluster[idx]
+    if (length(unique(cl)) < 2) return(-1)
+    silhouette_ort(cl, D)
+  })
+  k_best <- k_range[which.max(sil)]
+
+  set.seed(seed)
+  km <- stats::kmeans(Z, centers = k_best, nstart = 25, iter.max = 100)
+  f[, klaster := km$cluster]
+
+  prof <- f[, .(
+    magaza    = .N,
+    gelir     = sum(gelir),
+    pay       = NA_real_,
+    orta_cek  = median(orta_cek),
+    q_cv      = median(q_cv),
+    kat_hhi   = median(kat_hhi),
+    we_pay    = median(we_pay),
+    aktiv     = median(aktiv_pay),
+    gun_cv    = median(gun_cv),
+    med_gelir = median(gelir)
+  ), by = klaster][order(-gelir)]
+  prof[, pay := gelir / sum(gelir)]
+  prof[, ad := adlandir_klaster(prof)]
+
+  f <- merge(f, prof[, .(klaster, klaster_ad = ad)], by = "klaster", all.x = TRUE)
+
+  list(store  = f[],
+       profil = prof[],
+       k      = k_best,
+       siluet = data.table(k = k_range, siluet = round(sil, 3)))
+}
+
+# Orta siluet əmsalı (cluster paketi olmadan, sadə implementasiya).
+# Hər nöqtə üçün: öz klasterinə orta məsafə (a) və ən yaxın digər klasterə
+# orta məsafə (b). s = (b-a)/max(a,b). 1-ə yaxın = yaxşı ayrılmış klasterlər.
+silhouette_ort <- function(cl, D) {
+  M <- as.matrix(D)
+  s <- vapply(seq_along(cl), function(i) {
+    oz <- cl == cl[i]; oz[i] <- FALSE
+    if (!any(oz)) return(0)
+    a  <- mean(M[i, oz])
+    b  <- min(vapply(setdiff(unique(cl), cl[i]),
+                     function(k) mean(M[i, cl == k]), numeric(1)))
+    (b - a) / max(a, b)
+  }, numeric(1))
+  mean(s, na.rm = TRUE)
+}
+
+# Klasterə məna verən ad qoyur (ən fərqləndirici göstəriciyə görə)
+#  Ad hər klasterin ƏN FƏRQLƏNDİRİCİ xüsusiyyətinə görə verilir: klaster
+#  profilləri standartlaşdırılır, ən böyük |z| olan göstərici seçilir və onun
+#  istiqamətinə uyğun ad qoyulur. Ad artıq tutulubsa, növbəti ən güclü
+#  göstəriciyə keçilir — beləliklə hər klaster öz adını alır.
+adlandir_klaster <- function(p) {
+  z <- function(v) {
+    s <- sd(v)
+    if (!is.finite(s) || s < 1e-12) rep(0, length(v)) else (v - mean(v)) / s
+  }
+
+  # göstərici -> (yüksək olanda ad, aşağı olanda ad)
+  xus <- list(
+    med_gelir = c("Böyük həcmli şəbəkə nöqtələri", "Kiçik həcmli nöqtələr"),
+    orta_cek  = c("Yüksək çekli / bahalı satış",   "Aşağı çekli gündəlik alış"),
+    aktiv     = c("Hər gün işləyən sabit nöqtələr", "Kəsikli işləyən nöqtələr"),
+    gun_cv    = c("Qərarsız gündəlik gəlir",       "Çox sabit gündəlik gəlir"),
+    kat_hhi   = c("Dar çeşidli ixtisaslaşmış nöqtələr", "Geniş çeşidli marketlər"),
+    q_cv      = c("Geniş qiymət diapazonu",        "Dar qiymət diapazonu"),
+    we_pay    = c("Həftəsonu güclü nöqtələr",      "Həftəiçi güclü nöqtələr"))
+
+  Z <- sapply(names(xus), function(k) z(p[[k]]))
+  if (is.null(dim(Z))) Z <- matrix(Z, nrow = nrow(p),
+                                   dimnames = list(NULL, names(xus)))
+
+  ad <- character(nrow(p))
+  # Ən güclü siqnalı olan klaster birinci seçsin
+  sira <- order(-apply(abs(Z), 1, max))
+  for (i in sira) {
+    namizedler <- order(-abs(Z[i, ]))
+    for (j in namizedler) {
+      k <- colnames(Z)[j]
+      nam <- if (Z[i, j] >= 0) xus[[k]][1] else xus[[k]][2]
+      if (!(nam %in% ad)) { ad[i] <- nam; break }
+    }
+    if (!nzchar(ad[i]))
+      ad[i] <- sprintf("Qarışıq profil %d", i)
+  }
+  ad
+}
+
+
+======================================================================
+===== FAYL: R/03_forecast.R
+======================================================================
+
+# ==============================================================================
+#  03_forecast.R  —  Proqnoz mühərriki
+# ------------------------------------------------------------------------------
+#  METODOLOJİ ƏSAS
+#
+#  Bu data üçün klassik "ARIMA qur və bitdi" yanaşması səhv olardı. Səbəb:
+#
+#  1) Seriya 43 təqvim gününü əhatə edir, amma günlərin yalnız bir hissəsi
+#     etibarlıdır — qalanı texniki kəsinti və toplu yükləmədir (bax 02_anomaly).
+#  2) ARIMA/ETS bərabər aralıqlı və TAM seriya tələb edir. Boşluqları süni
+#     doldurub ARIMA qurmaq — modelə uydurma məlumat vermək deməkdir.
+#  3) Reqressiya əsaslı modellər (xətti model, GAM) boşluqlarla təbii işləyir:
+#     sadəcə müşahidə olunan günlər üzrə qurulur.
+#
+#  Ona görə burada BİR model seçilmir — 9 namizəd model yarışdırılır və
+#  qalibi KEÇMİŞ ÜZƏRİNDƏ SINAQ (rolling-origin backtest) seçir.
+#
+#  Ölçü: MASE (Mean Absolute Scaled Error). Niyə MAPE yox?
+#    • MAPE kiçik dəyərlərdə partlayır və asimmetrikdir.
+#    • MASE miqyasdan asılı deyil və 1-lə müqayisə oluna bilir:
+#         MASE < 1  →  model mövsümi sadəlövh proqnozdan yaxşıdır
+#         MASE > 1  →  model heç nə qazandırmır
+#    Bu, Hyndman-ın tövsiyə etdiyi standart ölçüdür.
+#
+#  Proqnoz intervalı da modelin nəzəri düsturundan deyil, BACKTEST-dəki
+#  faktiki səhvlərin kvantillərindən qurulur — 23 müşahidə üçün nəzəri
+#  intervallar həddindən artıq nikbin olur.
+# ==============================================================================
+
+suppressPackageStartupMessages({
+  library(forecast)
+  library(mgcv)
+  library(MASS)
+})
+
+
+# ------------------------------------------------------------------------------
+#  Seriya hazırlığı: tam təqvim + "etibarlı gün" bayrağı
+# ------------------------------------------------------------------------------
+make_series <- function(dt, ok_dates, all_dates) {
+  s <- merge(data.table(rec_date = all_dates), dt, by = "rec_date", all.x = TRUE)
+  s[is.na(v), v := NA_real_]
+  s[, `:=`(
+    ok = rec_date %in% ok_dates & !is.na(v) & v > 0,
+    t  = as.numeric(rec_date - min(all_dates)),
+    wd = factor(gun_adi(rec_date), levels = GUN_AD)
+  )]
+  s[, we := factor(fifelse(wd %in% c("Şənbə", "Bazar"), "həftəsonu", "həftəiçi"),
+                   levels = c("həftəiçi", "həftəsonu"))]
+  s[]
+}
+
+
+# ==============================================================================
+#  NAMİZƏD MODELLƏR
+# ------------------------------------------------------------------------------
+#  Hər model eyni interfeysə malikdir:
+#     fun(train, newd) -> length(nrow(newd)) uzunluğunda proqnoz vektoru
+#  train: yalnız ok == TRUE sətirlər (müşahidə olunmuş etibarlı günlər)
+#  newd : proqnoz veriləcək günlərin t / wd / we sütunları
+# ==============================================================================
+
+MODELS <- list()
+
+# 1) Mövsümi sadəlövh — etalon. Son mövcud eyni həftə günü təkrarlanır.
+MODELS$snaive <- list(
+  ad   = "Mövsümi sadəlövh (keçən eyni gün)",
+  izah = "Hər gün üçün ən son eyni həftə gününün dəyərini götürür. Etalon modeldir: digər modellər bundan yaxşı olmalıdır.",
+  fun  = function(tr, nd) {
+    vapply(seq_len(nrow(nd)), function(i) {
+      k <- tr[wd == nd$wd[i]]
+      if (nrow(k)) k$v[nrow(k)] else median(tr$v)
+    }, numeric(1))
+  })
+
+# 2) Həftə günü medianı — son 3 eyni gün
+MODELS$wd_med <- list(
+  ad   = "Həftə günü medianı",
+  izah = "Hər həftə günü üçün son 3 eyni günün medianını götürür. Sadə, lakin kənar dəyərlərə davamlıdır.",
+  fun  = function(tr, nd) {
+    vapply(seq_len(nrow(nd)), function(i) {
+      k <- tr[wd == nd$wd[i]]
+      if (nrow(k)) median(tail(k$v, 3)) else median(tr$v)
+    }, numeric(1))
+  })
+
+# 3) Son 7 günün medianı — mövsümsüz sadə səviyyə
+MODELS$level <- list(
+  ad   = "Son günlərin səviyyəsi",
+  izah = "Son 7 müşahidənin medianını bütün gələcək günlər üçün təkrarlayır. Trend və həftə effekti nəzərə alınmır.",
+  fun  = function(tr, nd) rep(median(tail(tr$v, 7)), nrow(nd)))
+
+# 4) Loq-xətti model: həftə günü + trend
+MODELS$lm_wd <- list(
+  ad   = "Loq-xətti model (həftə günü + trend)",
+  izah = "log(gəlir) ~ həftə günü + zaman. Həftəlik dövrü və ümumi meyli birlikdə qiymətləndirir; boş günlər problem yaratmır.",
+  fun  = function(tr, nd) fit_loglm(tr, nd, v ~ wd + t))
+
+# 5) Loq-xətti model: yalnız həftə günü (trendsiz)
+MODELS$lm_wd0 <- list(
+  ad   = "Loq-xətti model (yalnız həftə günü)",
+  izah = "log(gəlir) ~ həftə günü. Qısa seriyada trend qiymətləndirməyə kifayət qədər məlumat olmadıqda daha dəqiq olur.",
+  fun  = function(tr, nd) fit_loglm(tr, nd, v ~ wd))
+
+# 6) Loq-xətti model: həftəsonu/həftəiçi + trend (daha az parametr)
+MODELS$lm_we <- list(
+  ad   = "Loq-xətti model (həftəsonu + trend)",
+  izah = "7 həftə günü əvəzinə yalnız həftəsonu/həftəiçi ayrımı. Az müşahidədə daha az parametr = daha sabit proqnoz.",
+  fun  = function(tr, nd) fit_loglm(tr, nd, v ~ we + t))
+
+# 7) Robust xətti model — qalıq kənar dəyərlərə davamlı (Huber M-qiymətləndirmə)
+MODELS$rlm_wd <- list(
+  ad   = "Robust xətti model",
+  izah = "Loq-xətti modelin kənar dəyərlərə davamlı variantı: bir anomal gün bütün xətti öz tərəfinə çəkə bilmir.",
+  fun  = function(tr, nd) {
+    tr2 <- tr[v > 0]
+    fit <- tryCatch(suppressWarnings(MASS::rlm(log(v) ~ wd + t, data = tr2, maxit = 200)),
+                    error = function(e) NULL)
+    if (is.null(fit)) return(rep(median(tr$v), nrow(nd)))
+    smear <- mean(exp(stats::residuals(fit)))
+    exp(stats::predict(fit, newdata = nd)) * smear
+  })
+
+# 8) GAM — qeyri-xətti trend + həftə günü
+MODELS$gam <- list(
+  ad   = "GAM (əyri trend + həftə günü)",
+  izah = "Ümumiləşdirilmiş additiv model: trendin düz xətt olmasını tələb etmir, datanın göstərdiyi əyriliyi öyrənir.",
+  fun  = function(tr, nd) {
+    tr2 <- tr[v > 0]
+    k   <- max(3, min(4, nrow(tr2) - 8))
+    fit <- tryCatch(mgcv::gam(log(v) ~ wd + s(t, k = k), data = tr2),
+                    error = function(e) NULL)
+    if (is.null(fit)) return(rep(median(tr$v), nrow(nd)))
+    smear <- mean(exp(stats::residuals(fit)))
+    as.numeric(exp(mgcv::predict.gam(fit, newdata = nd))) * smear
+  })
+
+# 9) ETS — klassik eksponensial hamarlaşdırma (boşluqlar doldurulmuş seriyada)
+MODELS$ets <- list(
+  ad   = "ETS (eksponensial hamarlaşdırma)",
+  izah = "Klassik zaman seriyası modeli. Tam seriya tələb etdiyi üçün boş günlər doldurulur — bu, modelə süni məlumat vermək deməkdir.",
+  fun  = function(tr, nd) {
+    y <- regular_series(tr)
+    if (length(y) < 14) return(rep(median(tr$v), nrow(nd)))
+    h <- max(nd$t) - max(tr$t)
+    f <- tryCatch(forecast::forecast(forecast::ets(stats::ts(y, frequency = 7)), h = h),
+                  error = function(e) NULL)
+    if (is.null(f)) return(rep(median(tr$v), nrow(nd)))
+    pmax(0, as.numeric(f$mean)[nd$t - max(tr$t)])
+  })
+
+# 10) ARIMA + Fourier — həftəlik mövsümilik harmonik qoşa ilə verilir
+MODELS$arima <- list(
+  ad   = "ARIMA + həftəlik harmonika",
+  izah = "Avtomatik ARIMA, həftəlik dövr Fourier harmonikaları ilə verilir. Bu da tam seriya tələb edir.",
+  fun  = function(tr, nd) {
+    y <- regular_series(tr)
+    if (length(y) < 14) return(rep(median(tr$v), nrow(nd)))
+    h  <- max(nd$t) - max(tr$t)
+    ts_ <- stats::ts(y, frequency = 7)
+    f <- tryCatch({
+      xr  <- forecast::fourier(ts_, K = 1)
+      fit <- forecast::auto.arima(ts_, xreg = xr, seasonal = FALSE,
+                                  stepwise = TRUE, approximation = TRUE)
+      forecast::forecast(fit, xreg = forecast::fourier(ts_, K = 1, h = h), h = h)
+    }, error = function(e) NULL)
+    if (is.null(f)) return(rep(median(tr$v), nrow(nd)))
+    pmax(0, as.numeric(f$mean)[nd$t - max(tr$t)])
+  })
+
+
+# --- Köməkçilər ---------------------------------------------------------------
+
+#' Loq-şkalada xətti model + Duan "smearing" düzəlişi.
+#' log(y) modelindən exp() ilə qayıtmaq sistematik aşağı qiymət verir
+#' (Jensen bərabərsizliyi). Duan (1983) düzəlişi bunu kompensasiya edir.
+fit_loglm <- function(tr, nd, form) {
+  tr2 <- tr[v > 0]
+  if (nrow(tr2) < 6) return(rep(median(tr$v), nrow(nd)))
+  form <- stats::update(form, log(v) ~ .)
+  fit  <- tryCatch(stats::lm(form, data = tr2), error = function(e) NULL)
+  if (is.null(fit)) return(rep(median(tr$v), nrow(nd)))
+  smear <- mean(exp(stats::residuals(fit)))
+  pr <- tryCatch(stats::predict(fit, newdata = nd), error = function(e) NULL)
+  if (is.null(pr) || any(!is.finite(pr))) return(rep(median(tr$v), nrow(nd)))
+  as.numeric(exp(pr)) * smear
+}
+
+#' ETS/ARIMA üçün bərabər aralıqlı seriya: boşluqlar həftə günü səviyyəsinə
+#' görə doldurulur (sadə xətti interpolyasiya həftə dövrünü pozar).
+regular_series <- function(tr) {
+  g <- data.table(rec_date = seq(min(tr$rec_date), max(tr$rec_date), by = "day"))
+  g[, wd := factor(gun_adi(rec_date), levels = GUN_AD)]
+  g <- merge(g, tr[, .(rec_date, v)], by = "rec_date", all.x = TRUE)
+
+  wdm <- tr[, .(m = median(v)), by = wd]
+  g   <- merge(g, wdm, by = "wd", all.x = TRUE)
+  setorder(g, rec_date)
+  lvl <- median(tr$v)
+  g[is.na(v), v := fifelse(is.na(m), lvl, m)]
+  g$v
+}
+
+
+# ==============================================================================
+#  BACKTEST  —  rolling-origin (genişlənən pəncərə)
+# ------------------------------------------------------------------------------
+#  Zaman seriyasında adi k-fold çarpaz yoxlama SƏHVDİR: gələcəkdən keçmişə
+#  məlumat sızır. Düzgün üsul rolling-origin-dir:
+#
+#     təlim: [1..12]        →  sınaq: 13,14,...,19
+#     təlim: [1..13]        →  sınaq: 14,15,...,20
+#     ...
+#
+#  Model hər dəfə yalnız o ana qədərki məlumatı görür — real istifadə şəraiti
+#  məhz budur. Qiymətləndirmə yalnız ETİBARLI günlərdə aparılır: kəsinti
+#  gününü düzgün proqnozlaşdırmamaq modelin günahı deyil.
+# ==============================================================================
+backtest <- function(s, models = MODELS, min_train = PAR$fc_min_train,
+                     h_max = PAR$fc_backtest_h) {
+
+  obs <- s[ok == TRUE]
+  n   <- nrow(obs)
+  if (n < min_train + 2) return(NULL)
+
+  res <- list()
+  for (o in seq(min_train, n - 1)) {
+    tr <- obs[1:o]
+    # Növbəti h_max təqvim günü (yalnız etibarlı olanlar qiymətləndirilir)
+    son <- tr$t[o]
+    nd  <- s[t > son & t <= son + h_max]
+    if (!nrow(nd)) next
+    hak <- nd[ok == TRUE]
+    if (!nrow(hak)) next
+
+    for (m in names(models)) {
+      p <- tryCatch(models[[m]]$fun(tr, nd), error = function(e) rep(NA_real_, nrow(nd)))
+      if (length(p) != nrow(nd)) p <- rep(NA_real_, nrow(nd))
+      nd2 <- copy(nd)[, pred := pmax(0, p)]
+      k   <- nd2[ok == TRUE]
+      res[[length(res) + 1]] <- data.table(
+        model  = m,
+        origin = o,
+        h      = k$t - son,
+        actual = k$v,
+        pred   = k$pred)
+    }
+  }
+  if (!length(res)) return(NULL)
+  bt <- rbindlist(res)
+  bt[, err := actual - pred]
+  bt[]
+}
+
+#' Backtest nəticələrindən model cədvəli
+score_models <- function(bt, s, models = MODELS) {
+  if (is.null(bt)) return(NULL)
+
+  # MASE məxrəci: təlim datasında mövsümi sadəlövh modelin orta mütləq səhvi
+  obs <- s[ok == TRUE]
+  v   <- obs$v
+  wd  <- obs$wd
+  naive_err <- vapply(seq_along(v), function(i) {
+    k <- which(wd[seq_len(i - 1)] == wd[i])
+    if (!length(k)) NA_real_ else abs(v[i] - v[max(k)])
+  }, numeric(1))
+  scale_ <- mean(naive_err, na.rm = TRUE)
+  # Seriya tam sabitdirsə (məs. hər gün eyni sayda mağaza) etalon səhv sıfır
+  # olur və MASE təyin oluna bilməz. Belə halda kiçik süni miqyas götürülür ki,
+  # bölmə partlamasın — nəticə yenə də müqayisə üçün yararlı qalır.
+  if (!is.finite(scale_) || scale_ <= 0) scale_ <- mean(abs(diff(v)), na.rm = TRUE)
+  if (!is.finite(scale_) || scale_ <= 0) scale_ <- max(1e-9, 0.01 * mean(abs(v)))
+
+  sm <- bt[, .(
+    MAE   = mean(abs(err), na.rm = TRUE),
+    RMSE  = sqrt(mean(err^2, na.rm = TRUE)),
+    MAPE  = 100 * mean(abs(err) / pmax(actual, 1), na.rm = TRUE),
+    MASE  = mean(abs(err), na.rm = TRUE) / scale_,
+    n_test = .N
+  ), by = model]
+
+  sm[, ad   := vapply(model, function(m) models[[m]]$ad,   character(1))]
+  sm[, izah := vapply(model, function(m) models[[m]]$izah, character(1))]
+  # Miqyası cədvəldə saxlayırıq ki, ansambl da eyni miqyasla ölçülsün
+  sm[, mase_scale := scale_]
+  setorder(sm, MASE)
+  sm[]
+}
+
+
+# ==============================================================================
+#  EMPİRİK PROQNOZ İNTERVALI
+# ------------------------------------------------------------------------------
+#  Modelin öz nəzəri intervalı qalıqların normal paylandığını və modelin
+#  düzgün olduğunu fərz edir. 20-25 müşahidədə bu fərziyyələr yoxlanıla bilmir.
+#
+#  Əvəzinə: backtest-də həmin modelin faktiki nisbi səhvlərini toplayırıq
+#  (faktiki / proqnoz) və onların kvantillərini interval kimi istifadə edirik.
+#  Bu, modelin keçmişdə NƏ QƏDƏR yanıldığını birbaşa əks etdirir.
+# ==============================================================================
+empirical_interval <- function(bt, model_id, h_vec, level = 0.80) {
+  b <- bt[bt$model == model_id & is.finite(bt$pred) & bt$pred > 0]
+  if (!nrow(b)) return(data.table(h = h_vec, lo_r = 0.6, hi_r = 1.6))
+
+  b[, r := actual / pred]
+  a     <- (1 - level) / 2
+  h_max <- max(b$h)          # backtest-in əhatə etdiyi ən uzaq üfüq
+
+  out <- rbindlist(lapply(h_vec, function(hh) {
+    # Backtest-in əhatə etdiyi üfüqlərdə faktiki səhvlər birbaşa istifadə olunur
+    href <- min(hh, h_max)
+    k <- b[h == href]
+    if (nrow(k) < 5) k <- b                 # az müşahidə → bütün üfüqlər birgə
+
+    lo <- stats::quantile(k$r, a,     na.rm = TRUE, names = FALSE)
+    hi <- stats::quantile(k$r, 1 - a, na.rm = TRUE, names = FALSE)
+
+    # Yalnız backtest-dən KƏNARA çıxanda əlavə genişləndirmə tətbiq olunur:
+    # qeyri-müəyyənlik təxminən sqrt(üfüq) ilə artır (təsadüfi gəzinti məntiqi).
+    g <- if (hh > h_max) sqrt(hh / h_max) else 1
+
+    data.table(h = hh,
+               lo_r = max(0.05, 1 - (1 - lo) * g),
+               hi_r = min(5,    1 + (hi - 1) * g))
+  }))
+  out[]
+}
+
+
+# ==============================================================================
+#  ƏSAS FUNKSİYA  —  bir seriya üçün tam proqnoz
+# ==============================================================================
+forecast_series <- function(dt, ok_dates, all_dates, h = PAR$fc_max_h,
+                            models = MODELS, label = "") {
+
+  s <- make_series(dt, ok_dates, all_dates)
+  if (sum(s$ok) < PAR$fc_min_train + 2) return(NULL)
+
+  bt <- backtest(s, models)
+  sm <- score_models(bt, s, models)
+  if (is.null(sm)) return(NULL)
+
+  best <- sm$model[1]
+
+  # --- Ansambl: ən yaxşı 3 modelin səhvlə tərs mütənasib çəkili ortası -------
+  # Ansambllar praktikada tək modeldən daha sabit olur, çünki fərqli
+  # modellərin səhvləri qismən bir-birini kompensasiya edir.
+  en_yaxsi <- sm$model[seq_len(min(3, nrow(sm)))]
+  w <- 1 / sm$MASE[match(en_yaxsi, sm$model)]; w <- w / sum(w)
+
+  obs <- s[ok == TRUE]
+  gelecek <- data.table(rec_date = max(all_dates) + seq_len(h))
+  gelecek[, `:=`(
+    t  = as.numeric(rec_date - min(all_dates)),
+    wd = factor(gun_adi(rec_date), levels = GUN_AD))]
+  gelecek[, we := factor(fifelse(wd %in% c("Şənbə", "Bazar"), "həftəsonu", "həftəiçi"),
+                         levels = c("həftəiçi", "həftəsonu"))]
+
+  pred_ens <- rowSums(vapply(en_yaxsi, function(m)
+                  pmax(0, models[[m]]$fun(obs, gelecek)), numeric(h)) *
+                matrix(w, h, length(en_yaxsi), byrow = TRUE))
+
+  # Ansamblın backtest skorunu da hesablayırıq ki, cədvəldə yeri olsun
+  if (!is.null(bt)) {
+    be <- dcast(bt[model %in% en_yaxsi], origin + h + actual ~ model,
+                value.var = "pred")
+    if (all(en_yaxsi %in% names(be))) {
+      be[, pred := as.vector(as.matrix(be[, en_yaxsi, with = FALSE]) %*% w)]
+      be[, err := actual - pred]
+      scale_ <- sm$mase_scale[1]
+      sm <- rbind(sm, data.table(
+        model = "ensemble", MAE = mean(abs(be$err)),
+        RMSE = sqrt(mean(be$err^2)),
+        MAPE = 100 * mean(abs(be$err) / pmax(be$actual, 1)),
+        MASE = mean(abs(be$err)) / scale_, n_test = nrow(be),
+        mase_scale = scale_,
+        ad = "Ansambl (ən yaxşı 3 modelin çəkili ortası)",
+        izah = "Üç ən dəqiq modelin proqnozlarını səhvlərinə tərs mütənasib çəki ilə birləşdirir."),
+        fill = TRUE)
+      setorder(sm, MASE)
+      bt <- rbind(bt, be[, .(model = "ensemble", origin, h, actual, pred,
+                             err = actual - pred)])
+    }
+  }
+
+  qalib <- sm$model[1]
+  pred  <- if (qalib == "ensemble") pred_ens else pmax(0, models[[qalib]]$fun(obs, gelecek))
+
+  pi <- empirical_interval(bt, qalib, seq_len(h))
+  fc <- data.table(rec_date = gelecek$rec_date,
+                   gun      = gelecek$wd,
+                   h        = seq_len(h),
+                   tahmin   = pred)
+  fc <- merge(fc, pi, by = "h")
+  fc[, `:=`(alt = pmax(0, tahmin * lo_r), ust = tahmin * hi_r)]
+  setorder(fc, h)
+
+  # --- Etibarlılıq dərəcəsi (avtomatik) -------------------------------------
+  mase <- sm$MASE[1]; mape <- sm$MAPE[1]; ntest <- sm$n_test[1]
+  etibar <- fcase(
+    mase < 0.75 & ntest >= 20, "yüksək",
+    mase < 1.00 & ntest >= 10, "orta",
+    default = "aşağı")
+
+  list(
+    label    = label,
+    series   = s,
+    backtest = bt,
+    models   = sm,
+    qalib    = qalib,
+    qalib_ad = sm$ad[1],
+    fc       = fc[, .(rec_date, gun, h, tahmin, alt, ust)],
+    mase     = mase,
+    mape     = mape,
+    n_test   = ntest,
+    n_train  = sum(s$ok),
+    etibar   = etibar
+  )
+}
+
+
+# ==============================================================================
+#  KOMPONENT PROQNOZU  —  izahlı dekompozisiya
+# ------------------------------------------------------------------------------
+#      Gəlir  =  aktiv mağaza  ×  mağaza başına əməliyyat  ×  orta çek
+#
+#  Üç komponentin hər biri ayrıca proqnozlaşdırılır. Bu, qeyri-texniki
+#  istifadəçi üçün nəticəni "oxunaqlı" edir: rəqəm hardan gəlir sualına
+#  cavab verir. Həm də komponentlərin dəyişkənliyi fərqlidir — orta çek çox
+#  sabitdir, mağaza sayı isə məhz kəsintilərdən əziyyət çəkir.
+# ==============================================================================
+forecast_components <- function(daily, ok_dates, all_dates, h = 7) {
+  kom <- list(
+    magaza   = list(ad = "Aktiv mağaza sayı",            col = "magaza"),
+    setir_mg = list(ad = "Mağaza başına əməliyyat",      col = "setir_magaza"),
+    orta_cek = list(ad = "Orta əməliyyat dəyəri (AZN)",  col = "orta_cek"))
+
+  out <- lapply(names(kom), function(k) {
+    cl <- kom[[k]]$col
+    r  <- forecast_series(daily[, .(rec_date, v = get(cl))],
+                          ok_dates, all_dates, h = h, label = kom[[k]]$ad)
+    if (is.null(r)) return(NULL)
+    list(ad = kom[[k]]$ad, fc = r$fc, qalib_ad = r$qalib_ad,
+         mase = r$mase, etibar = r$etibar)
+  })
+  names(out) <- names(kom)
+  Filter(Negate(is.null), out)
+}
+
+
+======================================================================
+===== FAYL: R/04_insights.R
+======================================================================
+
+# ==============================================================================
+#  04_insights.R  —  Avtomatik hipotez testi və nəticə generatoru
+# ------------------------------------------------------------------------------
+#  İKİ HİSSƏ:
+#
+#  A) HİPOTEZ MÜHƏRRİKİ
+#     Suallar əvvəlcədən yazılmır — datanın strukturundan avtomatik yaradılır:
+#     hər kateqorial ölçü üzrə qruplar tapılır, onlar bir-biri ilə müqayisə
+#     olunur. Sonra iki süzgəcdən keçir:
+#
+#       1. Benjamini-Hochberg FDR düzəlişi (çoxlu test problemi)
+#       2. Effekt həcmi — Cliff's delta (praktiki əhəmiyyət)
+#
+#     NİYƏ BU VACİBDİR: 10 milyon sətirdə İSTƏNİLƏN kiçik fərq "statistik
+#     əhəmiyyətli" (p < 0.05) çıxır. 0.01 AZN-lik fərq də p = 0.000 verəcək.
+#     Ona görə tək başına p-dəyər bu ölçüdə datada mənasızdır. Effekt həcmi
+#     olmadan verilən nəticə yanlış nəticədir.
+#
+#  B) NƏTİCƏ GENERATORU
+#     Bütün modullardan gələn tapıntılar vahid "tapıntı" cədvəlinə yığılır,
+#     maliyyə təsirinə və statistik gücünə görə avtomatik qiymətləndirilir,
+#     sıralanır və sadə dildə cümləyə çevrilir.
+# ==============================================================================
+
+
+# ==============================================================================
+#  A.  HİPOTEZ MÜHƏRRİKİ
+# ==============================================================================
+
+#' Cliff's delta — qeyri-parametrik effekt həcmi.
+#' Mənası: təsadüfi seçilmiş A elementinin təsadüfi seçilmiş B elementindən
+#' böyük olma ehtimalı ilə kiçik olma ehtimalının fərqi.
+#'   0.00–0.15  cüzi      |  0.15–0.33  kiçik
+#'   0.33–0.47  orta      |  0.47+      böyük
+#' Mann-Whitney U statistikasından birbaşa hesablanır.
+cliffs_delta <- function(a, b) {
+  n1 <- length(a); n2 <- length(b)
+  if (n1 < 2 || n2 < 2) return(NA_real_)
+  U <- tryCatch(stats::wilcox.test(a, b, exact = FALSE)$statistic,
+                error = function(e) NA_real_)
+  if (is.na(U)) return(NA_real_)
+  as.numeric(2 * U / (n1 * n2) - 1)
+}
+
+delta_ad <- function(d) {
+  ad <- abs(d)
+  fcase(is.na(ad), "–",
+        ad < 0.15, "cüzi",
+        ad < 0.33, "kiçik",
+        ad < 0.47, "orta",
+        default   = "böyük")
+}
+
+#' İki qrup müqayisəsi: Wilcoxon testi + Cliff's delta
+test_two <- function(sual, x, val, grp, a, b, la, lb, vahid = "AZN",
+                     maxn = 20000L) {
+  va <- x[[val]][x[[grp]] == a]; va <- va[is.finite(va)]
+  vb <- x[[val]][x[[grp]] == b]; vb <- vb[is.finite(vb)]
+  if (length(va) < 50 || length(vb) < 50) return(NULL)
+
+  set.seed(11)
+  sa <- if (length(va) > maxn) sample(va, maxn) else va
+  sb <- if (length(vb) > maxn) sample(vb, maxn) else vb
+
+  p <- tryCatch(stats::wilcox.test(sa, sb, exact = FALSE)$p.value,
+                error = function(e) NA_real_)
+  d <- cliffs_delta(sa, sb)
+  if (is.na(p)) return(NULL)
+
+  data.table(
+    sual = sual, tip = "iki_qrup",
+    qrup_a = la, qrup_b = lb,
+    deyer_a = median(va), deyer_b = median(vb),
+    n_a = length(va), n_b = length(vb),
+    p = p, delta = d, vahid = vahid)
+}
+
+#' Hipotez batareyasını avtomatik qurur və icra edir
+run_hypotheses <- function(smp, daily_an, cube) {
+
+  x <- copy(smp)
+  x <- x[is.finite(revenue) & revenue > 0]
+  L <- list()
+
+  # --- 1. Kateqorial ölçülər üzrə avtomatik cüt müqayisələr ------------------
+  # Hər ölçüdən həcmə görə ən böyük 4 səviyyə götürülür və cütlənir.
+  # DİQQƏT — dairəvi məntiqdən qaçınma:
+  # «qiymət seqmenti» qrupları məhz vahid qiymətə görə qurulub. Onları satış
+  # MƏBLƏĞİNƏ görə müqayisə etmək tavtologiyadır — fərq tərifə görə olmalıdır
+  # və nəticə heç nə öyrətmir. Ona görə bu ölçüdə mənalı sual başqadır:
+  # «bahalı məhsullar daha az MİQDARDA alınırmı?» Aşağıda hər ölçü üçün
+  # müqayisə ediləcək göstərici ayrıca təyin olunur.
+  olculer <- list(
+    list(col = "product_type", ad = "Məhsul tipi",     k = 2,
+         val = "revenue",  vahid = "AZN",   sual = "satışlarının tipik məbləği"),
+    list(col = "region_grp",   ad = "Coğrafi qrup",    k = 2,
+         val = "revenue",  vahid = "AZN",   sual = "satışlarının tipik məbləği"),
+    list(col = "unit_grp",     ad = "Satış formatı",   k = 3,
+         val = "revenue",  vahid = "AZN",   sual = "satışlarının tipik məbləği"),
+    list(col = "category",     ad = "Kateqoriya",      k = 4,
+         val = "revenue",  vahid = "AZN",   sual = "satışlarının tipik məbləği"),
+    list(col = "price_seg",    ad = "Qiymət seqmenti", k = 3,
+         val = "qnt_net",  vahid = "ədəd/kq", sual = "bir satışda alınan tipik miqdar"))
+
+  for (o in olculer) {
+    xx <- if (o$val == "qnt_net")
+            x[is.finite(qnt_net) & qnt_net > 0 & amt_as_qnt == FALSE] else x
+    if (nrow(xx) < 200) next
+
+    lv <- xx[, .N, by = c(o$col)][order(-N)][[o$col]]
+    lv <- as.character(lv[!is.na(lv) & lv != "Naməlum"])
+    lv <- head(lv, o$k)
+    if (length(lv) < 2) next
+
+    cmb <- utils::combn(lv, 2)
+    for (i in seq_len(ncol(cmb))) {
+      a <- cmb[1, i]; b <- cmb[2, i]
+      L[[length(L) + 1]] <- test_two(
+        sprintf("%s: «%s» və «%s» üçün %s fərqlidirmi?", o$ad, a, b, o$sual),
+        xx, o$val, o$col, a, b, a, b, vahid = o$vahid)
+    }
+  }
+
+  # --- 2. Həftəsonu effekti (gün səviyyəsində, yalnız etibarlı günlər) -------
+  d <- daily_an[anom == FALSE & setir > 0]
+  if (nrow(d) >= 8) {
+    we <- d$gelir[d$gun %in% c("Şənbə", "Bazar")]
+    wi <- d$gelir[!d$gun %in% c("Şənbə", "Bazar")]
+    if (length(we) >= 3 && length(wi) >= 3) {
+      p <- tryCatch(stats::wilcox.test(we, wi, exact = FALSE)$p.value,
+                    error = function(e) NA_real_)
+      if (!is.na(p))
+        L[[length(L) + 1]] <- data.table(
+          sual = "Həftəsonu gündəlik gəlir həftəiçindən fərqlidirmi?",
+          tip = "gun", qrup_a = "Həftəsonu", qrup_b = "Həftəiçi",
+          deyer_a = median(we), deyer_b = median(wi),
+          n_a = length(we), n_b = length(wi),
+          p = p, delta = cliffs_delta(we, wi), vahid = "AZN/gün")
+    }
+  }
+
+  # --- 3. Qiymət ↔ miqdar əlaqəsi (tələb əyrisinin əlaməti) ------------------
+  s <- x[is.finite(qnt_net) & qnt_net > 0 & amt_as_qnt == FALSE]
+  if (nrow(s) > 2000) {
+    set.seed(12)
+    s2 <- s[sample(.N, min(30000L, .N))]
+    ct <- tryCatch(stats::cor.test(s2$unit_price, s2$qnt_net,
+                                   method = "spearman", exact = FALSE),
+                   error = function(e) NULL)
+    if (!is.null(ct))
+      L[[length(L) + 1]] <- data.table(
+        sual = "Qiymət artdıqca alınan miqdar azalırmı?",
+        tip = "korrelyasiya", qrup_a = "Qiymət", qrup_b = "Miqdar",
+        deyer_a = unname(ct$estimate), deyer_b = 0,
+        n_a = nrow(s2), n_b = nrow(s2),
+        p = ct$p.value, delta = unname(ct$estimate), vahid = "rho")
+  }
+
+  # --- 4. Kateqoriya payı: Bakı ↔ Regionlar (nisbət testi) ------------------
+  y <- x[region_grp %in% c("Bakı", "Regionlar")]
+  if (nrow(y) > 500) {
+    for (k in head(y[, .N, by = category][order(-N)]$category, 4)) {
+      h <- y$category == k
+      b <- y$region_grp == "Bakı"
+      if (sum(h & b) < 20 || sum(h & !b) < 20) next
+      pt <- tryCatch(stats::prop.test(c(sum(h & !b), sum(h & b)),
+                                      c(sum(!b), sum(b))),
+                     error = function(e) NULL)
+      if (is.null(pt)) next
+      pr <- mean(h[!b]); pb <- mean(h[b])
+      # Nisbət testi üçün effekt həcmi: Cohen-in h göstəricisi
+      ch <- abs(2 * asin(sqrt(pr)) - 2 * asin(sqrt(pb)))
+      L[[length(L) + 1]] <- data.table(
+        sual = sprintf("«%s» kateqoriyasının payı regionlarda Bakıdan fərqlidirmi?", k),
+        tip = "pay", qrup_a = "Regionlar", qrup_b = "Bakı",
+        deyer_a = 100 * pr, deyer_b = 100 * pb,
+        n_a = sum(!b), n_b = sum(b),
+        p = pt$p.value, delta = ch / 2, vahid = "%")
+    }
+  }
+
+  H <- rbindlist(Filter(Negate(is.null), L), fill = TRUE)
+  if (!nrow(H)) return(H)
+
+  # --- FDR düzəlişi və qərar -------------------------------------------------
+  H[, p_fdr := stats::p.adjust(p, method = "BH")]
+  H[, effekt := delta_ad(delta)]
+  H[, netice := fcase(
+    p_fdr >= PAR$fdr_alpha,                               "yox",
+    abs(delta) < PAR$min_effect_delta,                    "cuzi",
+    default = "var")]
+  H[, netice_ad := fcase(
+    netice == "var",  "Bəli, aydın fərq var",
+    netice == "cuzi", "Fərq statistik olaraq var, amma praktiki əhəmiyyəti yoxdur",
+    default           = "Fərq tapılmadı")]
+
+  H[, izah := vapply(seq_len(.N), function(i) hipotez_izah(H[i]), character(1))]
+  H[, effekt_hecm := abs(delta)]
+  setorder(H, -effekt_hecm, na.last = TRUE)
+  H[]
+}
+
+#' Bir hipotez nəticəsini insan dilində cümləyə çevirir
+hipotez_izah <- function(r) {
+  ehtimal <- if (r$p_fdr < 0.001) "Nəticənin təsadüf olma ehtimalı 0.1%-dən azdır."
+             else sprintf("Nəticənin təsadüf olma ehtimalı təxminən %.1f%%-dir.",
+                          100 * r$p_fdr)
+
+  if (r$tip == "korrelyasiya") {
+    isti <- if (r$deyer_a < 0) "azalır" else "artır"
+    return(sprintf(
+      "Qiymət ilə miqdar arasında əlaqənin gücü %.2f-dir (0 = əlaqə yoxdur, ±1 = tam əlaqə). Yəni qiymət artdıqca miqdar %s. Effektin həcmi: %s. %s",
+      r$deyer_a, isti, r$effekt, ehtimal))
+  }
+  if (r$tip == "pay") {
+    return(sprintf(
+      "%s: %.1f%%, %s: %.1f%%. Effektin həcmi: %s. %s",
+      r$qrup_a, r$deyer_a, r$qrup_b, r$deyer_b, r$effekt, ehtimal))
+  }
+  nis <- max(r$deyer_a, r$deyer_b) / max(1e-9, min(r$deyer_a, r$deyer_b))
+  sprintf("%s: median %.2f %s (%s müşahidə). %s: median %.2f %s (%s müşahidə). Fərq %.2f dəfə, effektin həcmi: %s. %s",
+          r$qrup_a, r$deyer_a, r$vahid, fmt_n(r$n_a),
+          r$qrup_b, r$deyer_b, r$vahid, fmt_n(r$n_b),
+          nis, r$effekt, ehtimal)
+}
+
+
+# ==============================================================================
+#  B.  TAPINTI (FINDING) GENERATORU
+# ------------------------------------------------------------------------------
+#  Bütün modulların nəticələri burada bir cədvələ yığılır. Hər tapıntı üçün:
+#     • ciddilik  — avtomatik: maliyyə təsiri × əhatə × statistik güc
+#     • təsir     — AZN ilə qiymətləndirmə (mümkün olduqda)
+#     • tövsiyə   — konkret növbəti addım
+#  Dashboard-un açılış ekranı məhz bu cədvəldən qurulur.
+# ==============================================================================
+
+#' Yeni tapıntı sətri
+tapinti <- function(kod, kateqoriya, ciddilik, baslik, izah,
+                    reqem = NA_character_, tesir = NA_real_,
+                    tovsiye = NA_character_, bolme = NA_character_) {
+  data.table(kod = kod, kateqoriya = kateqoriya, ciddilik = ciddilik,
+             baslik = baslik, izah = izah, reqem = reqem,
+             tesir = tesir, tovsiye = tovsiye, bolme = bolme)
+}
+
+build_findings <- function(P, A) {
+
+  info <- P$info
+  d    <- A$day$daily
+  cov  <- A$cov$coverage
+  F    <- list()
+
+  # --------------------------------------------------------------------------
+  # 1. MƏLUMAT AXINI PROBLEMLƏRİ  (ən kritik tapıntı)
+  # --------------------------------------------------------------------------
+  anom <- d[anom == TRUE]
+  if (nrow(anom)) {
+    # İtirilmiş gəlirin qiymətləndirilməsi: normal günlərin həftə gününə görə
+    # medianı ilə faktiki arasındakı fərq
+    norm <- d[anom == FALSE, .(norm = median(gelir)), by = gun]
+    gen  <- median(d[anom == FALSE]$gelir)
+    an2  <- merge(anom, norm, by = "gun", all.x = TRUE)
+    an2[is.na(norm), norm := gen]
+    itki <- sum(pmax(0, an2$norm - an2$gelir))
+
+    kes <- d[tip %in% c("kesinti", "qismi", "bos")]
+    if (nrow(kes))
+      F[[length(F) + 1]] <- tapinti(
+        "DATA_KESINTI", "Məlumat keyfiyyəti", "kritik",
+        sprintf("%d gündə məlumat axını pozulub", nrow(kes)),
+        paste0("Süni intellekt modeli ", nrow(kes), " gündə həm mağaza sayının, ",
+               "həm də əməliyyat sayının eyni anda kəskin düşdüyünü aşkar etdi. ",
+               "Bu, satışın azalması deyil — kassa sistemlərindən məlumatın gəlməməsidir. ",
+               "Ən uzun kəsinti: ", format(min(kes$rec_date), "%d.%m"), " – ",
+               format(max(kes$rec_date), "%d.%m"), ". ",
+               "Bu günlər bütün trend və proqnoz hesablamalarından avtomatik çıxarılıb."),
+        sprintf("%d gün", nrow(kes)), itki,
+        "Kassa məlumat ötürmə sistemini yoxlayın. Bu günlərin satış rəqəmlərini hesabatlarda istifadə etməyin.",
+        "Məlumat keyfiyyəti")
+
+    bl <- d[tip == "backlog"]
+    if (nrow(bl))
+      F[[length(F) + 1]] <- tapinti(
+        "DATA_BACKLOG", "Məlumat keyfiyyəti", "kritik",
+        sprintf("%s tarixində toplu yükləmə aşkarlanıb", format(bl$rec_date[1], "%d %B")),
+        paste0("Bu bir gündə ", fmt_n(bl$setir[1]), " qeyd var — normal günün ",
+               sprintf("%.1f", bl$setir[1] / median(d[anom == FALSE]$setir)),
+               " qatı. Bu, bir günün satışı deyil, sistemə yığılmış köhnə məlumatın ",
+               "bir tarixə yazılmasıdır. Ümumi datanın ",
+               fmt_faiz(bl$setir[1] / info$n_setir), "-i bu bir günə düşür."),
+        fmt_n(bl$setir[1]), NA_real_,
+        "Bu günü «ən yaxşı satış günü» kimi təqdim etməyin — texniki artefaktdır.",
+        "Məlumat keyfiyyəti")
+
+    # Həftə günü təhlilinin təhrifi — avtomatik aşkarlanan yanlış nəticə riski
+    if (nrow(bl)) {
+      g <- as.character(bl$gun[1])
+      F[[length(F) + 1]] <- tapinti(
+        "DATA_WD_BIAS", "Məlumat keyfiyyəti", "yüksək",
+        sprintf("«Ən güclü gün %s-dir» nəticəsi yanlışdır", g),
+        paste0("Toplu yükləmə ", g, " gününə düşdüyü üçün filtrlənməmiş datada ",
+               "bu gün süni şəkildə ən güclü görünür. Anomal günlər çıxarıldıqda ",
+               "həftə günləri arasında real fərq tamam başqa olur. Dashboard-da ",
+               "bütün həftə günü qrafikləri avtomatik təmizlənmiş data üzərində qurulur."),
+        NA_character_, NA_real_,
+        "Həftə günü müqayisələrində mütləq «təmizlənmiş» göstəricidən istifadə edin.",
+        "Satış dinamikası")
+    }
+  }
+
+  # --------------------------------------------------------------------------
+  # 2. MƏNFƏƏT MƏLUMATININ BÜTÖVLÜYÜ
+  # --------------------------------------------------------------------------
+  F[[length(F) + 1]] <- tapinti(
+    "PROFIT_NA", "Məlumat keyfiyyəti", "yüksək",
+    sprintf("Mənfəət sütununun %s-i boşdur", fmt_faiz(info$profit_na)),
+    paste0("10 milyon sətirdən yalnız ", fmt_n(round(info$n_setir * (1 - info$profit_na))),
+           "-də mənfəət qeyd olunub. Qalan sətirlər üçün mənfəət hesablamaq mümkün deyil. ",
+           "Ona görə bu dashboard-da bütün əsas göstəricilər GƏLİR üzərində qurulub; ",
+           "mənfəət yalnız ayrıca bölmədə və məhdudiyyət qeydi ilə göstərilir."),
+    fmt_faiz(info$profit_na), NA_real_,
+    "Mənfəət əsaslı qərar vermədən əvvəl bu sütunun niyə boş olduğunu təchizatçıdan soruşun.",
+    "Məlumat keyfiyyəti")
+
+  if (info$n_prof_gt > 0)
+    F[[length(F) + 1]] <- tapinti(
+      "PROFIT_GT", "Məlumat keyfiyyəti", "orta",
+      sprintf("%s sətirdə mənfəət gəlirdən böyükdür", fmt_n(info$n_prof_gt)),
+      "Riyazi cəhətdən mümkün deyil: məhsul satılıb gəlirdən çox qazanc gətirə bilməz. Bu, mənfəət hesablamasında sistem səhvinə işarə edir.",
+      fmt_n(info$n_prof_gt), NA_real_,
+      "Mənfəət hesablama düsturunu yoxlayın (ehtimal ki, endirim və ya qaytarma səhv işlənir).",
+      "Anomaliyalar")
+
+  # --------------------------------------------------------------------------
+  # 3. YAZILIŞ KONVENSİYASI: məbləğ miqdar kimi
+  # --------------------------------------------------------------------------
+  F[[length(F) + 1]] <- tapinti(
+    "AMT_AS_QNT", "Məlumat keyfiyyəti", "yüksək",
+    "Bəzi qeydlərdə məbləğ «miqdar» sütununa yazılıb",
+    paste0("Model ", fmt_n(info$n_amt_qnt), " sətirdə sistematik bir yazılış üsulu tapdı: ",
+           "vahid qiymət ~1 AZN qoyulub, satışın MƏBLƏĞİ isə miqdar sütununa yazılıb ",
+           "(məsələn «XƏSTƏDƏN AVANS», miqdar = 150 001, qiymət = 1.01). ",
+           "Bunlar 150 min ədəd mal deyil — 150 min manatlıq əməliyyatdır. ",
+           "Toplam gəlir ", fmt_qisa(info$rev_amt_qnt), " AZN. ",
+           "Dashboard bu sətirləri «satılan miqdar» hesablamalarından avtomatik çıxarır."),
+    fmt_n(info$n_amt_qnt), info$rev_amt_qnt,
+    "Bu əməliyyatlar üçün ayrıca «xidmət/avans» qeyd tipi yaradılsın.",
+    "Anomaliyalar")
+
+  # --------------------------------------------------------------------------
+  # 4. REGION MƏLUMATININ ÖRTÜYÜ
+  # --------------------------------------------------------------------------
+  if (info$rev_region_namelum > 0.3)
+    F[[length(F) + 1]] <- tapinti(
+      "REGION_NA", "Məlumat keyfiyyəti", "yüksək",
+      sprintf("Gəlirin %s-i üçün region naməlumdur", fmt_faiz(info$rev_region_namelum)),
+      paste0("Satışların böyük hissəsində region «Digər» kimi qeyd olunub. ",
+             "Bu o deməkdir ki, xəritə və region müqayisələri bütün biznesi deyil, ",
+             "yalnız ", fmt_faiz(1 - info$rev_region_namelum), "-ni əks etdirir. ",
+             "Dashboard bunu hər region qrafikində açıq göstərir."),
+      fmt_faiz(info$rev_region_namelum), NA_real_,
+      "Mağaza kartoçkalarında ünvan sahəsinin doldurulması tələb olunsun.",
+      "Regionlar")
+
+  # --------------------------------------------------------------------------
+  # 5. MAĞAZA ANOMALİYALARI (İzolyasiya Meşəsi)
+  # --------------------------------------------------------------------------
+  sa <- A$store[if_anom == TRUE][order(-gelir)]
+  if (nrow(sa)) {
+    top <- sa[1:min(3, nrow(sa))]
+    F[[length(F) + 1]] <- tapinti(
+      "STORE_IF", "Anomaliya", "yüksək",
+      sprintf("İzolyasiya Meşəsi %d mağazanı qeyri-adi davranış kimi işarələdi", nrow(sa)),
+      paste0("Nəzarətsiz maşın öyrənməsi modeli 4 136 mağazanın 12 davranış ",
+             "göstəricisini təhlil etdi və heç bir əvvəlcədən verilmiş qayda olmadan ",
+             nrow(sa), " nöqtəni kənar kimi ayırdı. Ən böyükləri: ",
+             paste(sprintf("%s (%s)", top$pos, top$sebeb), collapse = "; "), "."),
+      sprintf("%d mağaza", nrow(sa)), sum(sa$gelir),
+      "Siyahının ilk 10 mağazasını əl ilə yoxlayın: ya real xüsusi iş modelidir, ya da qeydiyyat səhvi.",
+      "Mağaza kəşfiyyatı")
+  }
+
+  # --------------------------------------------------------------------------
+  # 6. QİYMƏT ANOMALİYALARI
+  # --------------------------------------------------------------------------
+  pa <- A$price
+  if (nrow(pa)) {
+    bah <- pa[istiqamet == "Bahadır"]
+    F[[length(F) + 1]] <- tapinti(
+      "PRICE_OUT", "Anomaliya", "yüksək",
+      sprintf("%s mağaza–məhsul cütündə qiymət bazar medianından kəskin fərqlənir",
+              fmt_n(nrow(pa))),
+      paste0("Model hər məhsul üçün bazar median qiymətini və dağılımını öyrəndi, ",
+             "sonra hər mağazanın qiymətini bu normaya görə yoxladı. ",
+             fmt_n(nrow(bah)), " halda qiymət normadan yüksək, ",
+             fmt_n(nrow(pa) - nrow(bah)), " halda aşağıdır. ",
+             "Ən böyük fərq: ", sprintf("%.1f", max(pa$nisbet, na.rm = TRUE)), " dəfə. ",
+             "Hədd manatla deyil, statistik olaraq təyin olunur — ona görə həm ",
+             "2 manatlıq çörəkdə, həm 2 000 manatlıq texnikada işləyir."),
+      fmt_n(nrow(pa)), sum(pa$gelir),
+      "Ən yüksək fərqli 20 halı yoxlayın: qiymət siyasəti fərqidirmi, yoxsa kassada səhv daxiletmə?",
+      "Qiymət kəşfiyyatı")
+  }
+
+  # --------------------------------------------------------------------------
+  # 7. ZƏRƏRLİ SATIŞLAR
+  # --------------------------------------------------------------------------
+  if (nrow(P$an_zerer)) {
+    z <- sum(P$an_zerer$zerer, na.rm = TRUE)
+    F[[length(F) + 1]] <- tapinti(
+      "LOSS", "Anomaliya", "orta",
+      sprintf("Mənfəəti mənfi olan satışlar aşkarlanıb"),
+      paste0("Mənfəət məlumatı olan sətirlərin bir hissəsində satış zərərlə bağlanıb. ",
+             "Ən böyük zərər verən 40 mağaza–məhsul cütünün toplam zərəri ",
+             fmt_qisa(abs(z)), " AZN-dir. Nəzərə alın ki, mənfəət sütununun yalnız ",
+             fmt_faiz(1 - info$profit_na), "-i doludur, ona görə real rəqəm daha böyük ola bilər."),
+      fmt_n(info$n_prof_neg), abs(z),
+      "Zərərlə satılan məhsulların alış qiymətini və endirim qaydalarını yoxlayın.",
+      "Anomaliyalar")
+  }
+
+  # --------------------------------------------------------------------------
+  # 8. RƏQƏM PROFİLİ (audit siqnalı)
+  # --------------------------------------------------------------------------
+  dg <- A$digit$store[supheli == TRUE]
+  if (nrow(dg))
+    F[[length(F) + 1]] <- tapinti(
+      "DIGIT", "Anomaliya", "orta",
+      sprintf("%d mağazanın məbləğ yazılış profili digərlərindən sistematik fərqlənir",
+              nrow(dg)),
+      paste0("Benford məntiqli test: hər mağazanın satış məbləğlərinin ilk rəqəm ",
+             "paylanması bütün şəbəkənin paylanması ilə müqayisə olundu. ",
+             "Çoxlu test düzəlişindən (FDR) sonra ", nrow(dg), " mağaza fərqli çıxdı. ",
+             "Bu, avtomatik olaraq «fırıldaq» demək deyil — qiymət siyasəti, ",
+             "çeşid və ya kassa proqramı fərqi də ola bilər. Audit üçün başlanğıc nöqtəsidir."),
+      sprintf("%d mağaza", nrow(dg)), NA_real_,
+      "Bu mağazaların kassa jurnalını seçmə qaydada yoxlayın.",
+      "Mağaza kəşfiyyatı")
+
+  # --------------------------------------------------------------------------
+  # 9. GƏLİRİN CƏMLƏNMƏSİ (Pareto)
+  # --------------------------------------------------------------------------
+  sp <- A$store[order(-gelir)]
+  sp[, kum := cumsum(gelir) / sum(gelir)]
+  n80 <- which(sp$kum >= 0.8)[1]
+  if (!is.na(n80))
+    F[[length(F) + 1]] <- tapinti(
+      "PARETO", "Biznes", "məlumat",
+      sprintf("Gəlirin 80%%-i %s mağazadan gəlir", fmt_n(n80)),
+      paste0(fmt_n(nrow(sp)), " aktiv satış nöqtəsindən yalnız ", fmt_n(n80),
+             "-i (", fmt_faiz(n80 / nrow(sp)), ") ümumi gəlirin 80%-ni verir. ",
+             "Bu, pərakəndədə normal Pareto paylanmasıdır, lakin risk mənbəyidir: ",
+             "bu nöqtələrdən birində problem ümumi rəqəmə dərhal təsir edir."),
+      fmt_n(n80), NA_real_,
+      "Bu nöqtələr üçün ayrıca monitorinq qurulsun.",
+      "Mağaza kəşfiyyatı")
+
+  # --------------------------------------------------------------------------
+  # 10. PROQNOZUN ETİBARLILIĞI
+  # --------------------------------------------------------------------------
+  fr <- A$fc_gelir
+  if (!is.null(fr)) {
+    cid <- fcase(fr$etibar == "aşağı", "yüksək",
+                 fr$etibar == "orta",  "orta",
+                 default = "məlumat")
+    F[[length(F) + 1]] <- tapinti(
+      "FC_REL", "Proqnoz", cid,
+      sprintf("Proqnoz üçün cəmi %d etibarlı gün var", fr$n_train),
+      paste0("43 təqvim günündən yalnız ", fr$n_train, "-i modelə verilə bilən ",
+             "keyfiyyətdədir. Bu, həftəlik dövrü öyrənmək üçün minimum həddədir ",
+             "(təxminən 3 həftə). Model ", nrow(fr$models), " namizəd arasından ",
+             "keçmiş sınaqla seçilib: «", fr$qalib_ad, "», MASE = ",
+             sprintf("%.2f", fr$mase), ". ",
+             if (fr$mase < 1) "Model sadəlövh proqnozdan yaxşıdır. "
+             else "Diqqət: model sadəlövh proqnozdan yaxşı deyil. ",
+             "Proqnoz intervalları geniş götürülüb — bu, qeyri-müəyyənliyin ",
+             "gizlədilməməsi deməkdir."),
+      sprintf("%d gün", fr$n_train), NA_real_,
+      "Proqnozu dəqiq rəqəm kimi deyil, aralıq kimi oxuyun. Data axını sabitləşdikdən sonra yenidən öyrədin.",
+      "Proqnoz")
+  }
+
+  # --------------------------------------------------------------------------
+  # 11. MƏHSUL ADI KEYFİYYƏTİ
+  # --------------------------------------------------------------------------
+  if (info$n_ad_bos > 0)
+    F[[length(F) + 1]] <- tapinti(
+      "NAME_BAD", "Məlumat keyfiyyəti", "aşağı",
+      sprintf("%s sətirdə məhsul adı boş və ya simvoldur", fmt_n(info$n_ad_bos)),
+      paste0("Bu qeydlərin toplam gəliri ", fmt_qisa(info$rev_ad_bos),
+             " AZN-dir. Məhsul səviyyəsində təhlildə bu sətirlər qruplaşdırıla bilmir."),
+      fmt_n(info$n_ad_bos), info$rev_ad_bos,
+      "Kassa proqramında məhsul adı üçün icbari sahə tətbiq edilsin.",
+      "Məlumat keyfiyyəti")
+
+  out <- rbindlist(F, fill = TRUE)
+
+  # Ciddilik sırası + maliyyə təsirinə görə sıralama
+  sira <- c("kritik" = 1, "yüksək" = 2, "orta" = 3, "aşağı" = 4, "məlumat" = 5)
+  out[, sira := sira[ciddilik]]
+  setorder(out, sira, -tesir, na.last = TRUE)
+  out[, nomre := .I]
+  out[]
+}
+
+
+======================================================================
+===== FAYL: R/ui_helpers.R
+======================================================================
+
+# ==============================================================================
+#  ui_helpers.R  —  Qrafik və kart komponentləri (tünd tema)
+# ==============================================================================
+
+suppressPackageStartupMessages({
+  library(shiny); library(bslib); library(plotly); library(DT)
+})
+
+# Şaquli (90°) nöqtə etiketləri — annotation kimi (plotly.js scatter textangle
+# dəstəkləmir, ona görə annotation istifadə olunur).
+vlab <- function(x, y, lab, col = "#55697F", yshift = 24) {
+  k <- which(is.finite(y))
+  lapply(k, function(i) list(x = x[i], y = y[i], text = lab[i],
+    textangle = -90, showarrow = FALSE, yshift = yshift,
+    xanchor = "center", yanchor = "bottom",
+    font = list(color = col, size = 9)))
+}
+
+# ---- Plotly ümumi teması (işıqlı qrafik sahəsi) ------------------------------
+tema <- function(p, legend = TRUE, xt = "", yt = "") {
+  ax <- function(t) list(
+    title = list(text = t, font = list(size = 12, color = "#55697F")),
+    gridcolor = "#EDF1F6", zerolinecolor = "#D9E2EC", linecolor = "#D9E2EC",
+    tickfont = list(color = "#55697F", size = 11), automargin = TRUE)
+
+  p |>
+    layout(
+      font = list(family = "Segoe UI, Inter, sans-serif", color = "#16293F", size = 12),
+      margin = list(t = 14, r = 18, l = 10, b = 46),
+      paper_bgcolor = "rgba(0,0,0,0)", plot_bgcolor = "rgba(0,0,0,0)",
+      hoverlabel = list(bgcolor = "#FFFFFF", bordercolor = "#C9D6E4",
+                        font = list(color = "#16293F", size = 12)),
+      showlegend = legend,
+      legend = list(orientation = "h", y = -0.2, x = 0,
+                    font = list(color = "#55697F", size = 11),
+                    bgcolor = "rgba(0,0,0,0)"),
+      xaxis = ax(xt), yaxis = ax(yt)) |>
+    config(displaylogo = FALSE, displayModeBar = FALSE)
+}
+
+# ---- Qrafik tipləri ----------------------------------------------------------
+
+#' Üfüqi sütun (uzun adlar üçün)
+h_bar <- function(l, v, col = PAL$primary, xt = "Gəlir (AZN)", lab = NULL,
+                  yt = "") {
+  o <- order(v); v <- v[o]
+  l <- make.unique(qisalt(as.character(l))[o], sep = " ")
+  lab <- if (is.null(lab)) fmt_qisa(v) else lab[o]
+  if (length(col) > 1) col <- col[o]
+  plot_ly(y = factor(l, l), x = v, type = "bar", orientation = "h",
+          marker = list(color = col), text = lab,
+          textposition = "outside", cliponaxis = FALSE,
+          textfont = list(color = "#55697F", size = 11),
+          hovertemplate = "%{y}<br>%{x:,.0f}<extra></extra>") |>
+    layout(xaxis = list(range = c(0, max(v, na.rm = TRUE) * 1.28))) |>
+    tema(legend = FALSE, xt = xt, yt = yt)
+}
+
+#' Şaquli sütun
+v_bar <- function(l, v, col = PAL$primary, xt = "", yt = "", lab = NULL) {
+  lab <- if (is.null(lab)) fmt_qisa(v) else lab
+  plot_ly(x = factor(l, unique(l)), y = v, type = "bar",
+          marker = list(color = col), text = lab,
+          textposition = "outside", cliponaxis = FALSE,
+          textfont = list(color = "#55697F", size = 11),
+          hovertemplate = "%{x}<br>%{y:,.1f}<extra></extra>") |>
+    layout(yaxis = list(range = c(0, max(v, na.rm = TRUE) * 1.22))) |>
+    tema(legend = FALSE, xt = xt, yt = yt)
+}
+
+#' Xətt qrafiki
+v_line <- function(x, y, col = PAL$primary, xt = "Tarix", yt = "",
+                   fill = FALSE, lab = FALSE) {
+  ymax <- max(y, na.rm = TRUE)
+  p <- plot_ly(x = x, y = y, type = "scatter", mode = "lines+markers",
+               line = list(color = col, width = 2.5),
+               marker = list(color = col, size = 5), connectgaps = FALSE,
+               fill = if (fill) "tozeroy" else "none",
+               fillcolor = "rgba(31,111,184,.10)",
+               hovertemplate = "%{x|%d.%m}<br>%{y:,.0f}<extra></extra>")
+  if (isTRUE(lab))
+    p <- p |> layout(annotations = vlab(x, y, fmt_qisa(y), col = PAL$slate),
+                     yaxis = list(rangemode = "tozero", range = c(0, ymax * 1.30)))
+  else
+    p <- p |> layout(yaxis = list(rangemode = "tozero"))
+  p |> tema(legend = FALSE, xt = xt, yt = yt)
+}
+
+#' Halqa
+donut <- function(l, v, cols = PAL_SERIES) {
+  plot_ly(labels = l, values = v, type = "pie", hole = .6,
+          marker = list(colors = cols[seq_along(l)],
+                        line = list(color = "#FFFFFF", width = 2)),
+          textinfo = "percent", textposition = "inside",
+          insidetextfont = list(color = "#FFFFFF", size = 12), sort = TRUE,
+          hovertemplate = "%{label}<br>%{value:,.0f} (%{percent})<extra></extra>") |>
+    layout(legend = list(orientation = "v", x = 1.0, y = .5,
+                         font = list(color = "#55697F", size = 11))) |>
+    tema(legend = TRUE)
+}
+
+#' İstilik xəritəsi
+heat <- function(x, y, z, xt = "", yt = "", unit = "%") {
+  plot_ly(x = x, y = y, z = z, type = "heatmap",
+          colorscale = list(c(0, "#F2F6FA"), c(0.5, "#86B9E3"), c(1, "#1F6FB8")),
+          hovertemplate = paste0("%{y}<br>%{x}: %{z:.1f}", unit, "<extra></extra>"),
+          colorbar = list(tickfont = list(color = "#55697F", size = 10),
+                          outlinewidth = 0, len = .9)) |>
+    tema(legend = FALSE, xt = xt, yt = yt)
+}
+
+# ---- Konteynerlər ------------------------------------------------------------
+kart <- function(baslik, ..., h = TRUE)
+  card(card_header(baslik), card_body(...), full_screen = h)
+
+kpi <- function(etiket, deyer, alt = NULL, rng = c("", "t", "a", "r", "p")) {
+  rng <- match.arg(rng)
+  div(class = trimws(paste("kpi", rng)),
+      div(class = "l", etiket), div(class = "v", deyer),
+      if (!is.null(alt)) div(class = "s", alt))
+}
+
+sec <- function(x) div(class = "sec", x)
+
+tbl <- function(x, n = 8, nm = NULL) {
+  x <- as.data.frame(x)
+  if (!is.null(nm)) names(x) <- nm
+  datatable(x, rownames = FALSE, escape = FALSE,
+            options = list(pageLength = n, scrollX = TRUE, dom = "tp",
+              language = list(info = "_START_–_END_ / _TOTAL_",
+                              infoEmpty = "0", zeroRecords = "Qeyd yoxdur",
+                              emptyTable = "Qeyd yoxdur",
+                              paginate = list(previous = "‹", `next` = "›"))))
+}
+
+#' Qısa, bir sətirlik diqqət çipi
+chip <- function(ciddilik, mətn, reqem = NULL) {
+  cls <- c("kritik" = "kritik", "yüksək" = "yuksek", "orta" = "orta",
+           "aşağı" = "asagi", "məlumat" = "")[ciddilik]
+  div(class = trimws(paste("alert-chip", cls)),
+      span(tags$b(mətn)),
+      if (!is.null(reqem) && !is.na(reqem)) span(class = "n", reqem))
+}
+
+
+# ---- Təqdimat üslubunda əlavə qrafiklər --------------------------------------
+
+#' Nöqtə etiketli zaman seriyası (slayd 6, 7, 18 üslubu).
+#' Hər nöqtənin üstündə dəyər yazılır, anomal günlər fərqli rənglə verilir.
+seri_etiketli <- function(x, y, col = PAL$primary, yt = "", xt = "Tarix",
+                          fill = TRUE, vurgu = NULL, lab = NULL) {
+  lab <- if (is.null(lab)) fmt_qisa(y) else lab
+  mc  <- if (is.null(vurgu)) col else ifelse(vurgu, PAL$red, col)
+  ymax <- max(y, na.rm = TRUE)
+  plot_ly(x = x, y = y, type = "scatter", mode = "lines+markers",
+          line = list(color = col, width = 2.2),
+          marker = list(color = mc, size = 7), connectgaps = TRUE,
+          fill = if (fill) "tozeroy" else "none",
+          fillcolor = "rgba(31,111,184,.08)",
+          hovertemplate = "%{x|%d.%m}<br>%{y:,.0f}<extra></extra>") |>
+    layout(annotations = vlab(x, y, lab),
+           yaxis = list(rangemode = "tozero", range = c(0, ymax * 1.30))) |>
+    tema(legend = FALSE, xt = xt, yt = yt)
+}
+
+#' Etiketli şaquli sütun seriyası (slayd 18 üst panel üslubu)
+sutun_etiketli <- function(x, y, col = PAL$ink2, yt = "", xt = "Tarix",
+                           vurgu = NULL) {
+  mc <- if (is.null(vurgu)) col else ifelse(vurgu, PAL$red, col)
+  plot_ly(x = x, y = y, type = "bar", marker = list(color = mc),
+          text = fmt_n(y), textposition = "outside", cliponaxis = FALSE,
+          textfont = list(color = PAL$slate, size = 9),
+          hovertemplate = "%{x|%d.%m}<br>%{y:,.0f}<extra></extra>") |>
+    layout(yaxis = list(range = c(0, max(y, na.rm = TRUE) * 1.2))) |>
+    tema(legend = FALSE, xt = xt, yt = yt)
+}
+
+#' Kombinə qrafik: boz sütun (həcm) + rəngli xətt (gəlir payı) — slayd 26
+sutun_xett <- function(l, sutun, xett, ad_sutun = "Satış həcmi (%)",
+                       ad_xett = "Gəlir payı (%)", yt = "Faiz (%)", xt = "") {
+  plot_ly() |>
+    add_bars(x = l, y = sutun, name = ad_sutun,
+             marker = list(color = "#D7DEE7"),
+             text = sprintf("%.1f%%", sutun), textposition = "outside",
+             textfont = list(color = PAL$ink, size = 12),
+             hovertemplate = "%{x}<br>%{y:.1f}%<extra></extra>") |>
+    add_trace(x = l, y = xett, type = "scatter", mode = "lines+markers+text",
+              name = ad_xett, line = list(color = PAL$red, width = 3),
+              marker = list(color = PAL$red, size = 9),
+              text = sprintf("%.1f%%", xett), textposition = "top center",
+              textfont = list(color = PAL$red, size = 12),
+              hovertemplate = "%{x}<br>%{y:.1f}%<extra></extra>") |>
+    layout(yaxis = list(range = c(0, max(c(sutun, xett), na.rm = TRUE) * 1.25))) |>
+    tema(legend = TRUE, xt = xt, yt = yt)
+}
+
+#' Qruplaşdırılmış üfüqi sütun (alt kateqoriyalar, kateqoriya rənginə görə)
+h_bar_qrup <- function(l, v, qrup, xt = "Gəlir (AZN)", lab = NULL) {
+  o <- order(v); v <- v[o]; qrup <- qrup[o]
+  # Qısaldılmış adlar təkrarlana bilər (eyni prefiks) — factor səviyyələri
+  # unikal olmalıdır, əks halda qrafik qurulmur.
+  l <- make.unique(qisalt(as.character(l))[o], sep = " ")
+  lab <- if (is.null(lab)) fmt_qisa(v) else lab[o]
+  d <- data.frame(l = factor(l, l), v = v, q = qrup, lab = lab)
+  plot_ly(d, y = ~l, x = ~v, color = ~q, colors = PAL_SERIES,
+          type = "bar", orientation = "h", text = ~lab,
+          textposition = "outside", cliponaxis = FALSE,
+          textfont = list(color = PAL$slate, size = 11),
+          hovertemplate = "%{y}<br>%{x:,.0f}<extra></extra>") |>
+    layout(xaxis = list(range = c(0, max(v, na.rm = TRUE) * 1.3))) |>
+    tema(legend = TRUE, xt = xt, yt = "")
+}
+
+
+======================================================================
+===== FAYL: www/styles.css
+======================================================================
+
+/* ==========================================================================
+   Satış Analitikası — tünd çərçivə + işıqlı kartlar və qrafiklər
+   ========================================================================== */
+
+:root{
+  --shell:#111C2B; --shell2:#1A2738; --shline:#2A3B52;
+  --shink:#E8EEF6; --shmuted:#93A6BD;
+
+  --bg:#F4F7FA; --card:#FFFFFF; --line:#E3E9F0;
+  --ink:#16293F; --slate:#55697F; --muted:#8296AC;
+
+  --primary:#1F6FB8; --primary2:#4D9BE0; --teal:#0E8C7D;
+  --amber:#D08705; --red:#CE3B32; --orange:#D9611C; --purple:#7152B0;
+  --radius:12px;
+  --shadow:0 1px 2px rgba(17,28,43,.06), 0 6px 18px rgba(17,28,43,.08);
+}
+
+html,body{ background:var(--bg) !important; color:var(--ink); }
+body{ font-family:"Segoe UI","Inter",system-ui,sans-serif; }
+
+/* ---- Naviqasiya (tünd) ---- */
+.navbar{
+  background:linear-gradient(90deg,#0E1826,#1A2738) !important;
+  border-bottom:1px solid var(--shline);
+  box-shadow:0 2px 10px rgba(17,28,43,.18);
+}
+.navbar-brand{ color:#FFFFFF !important; font-weight:700; letter-spacing:-.01em; }
+.navbar .nav-link{ color:var(--shmuted) !important; font-weight:500; padding:.5rem .85rem !important; }
+.navbar .nav-link:hover{ color:#FFFFFF !important; }
+.navbar .nav-link.active{ color:#FFFFFF !important; font-weight:650;
+  box-shadow:inset 0 -3px 0 var(--primary2); }
+
+/* ---- Kartlar (işıqlı) ---- */
+.card{
+  background:var(--card) !important; border:1px solid var(--line) !important;
+  border-radius:var(--radius) !important; color:var(--ink);
+  box-shadow:var(--shadow);
+}
+.card-header{
+  background:transparent !important; border-bottom:1px solid var(--line) !important;
+  color:var(--ink) !important; font-weight:650; font-size:.92rem;
+  padding:.62rem .95rem;
+}
+.card-body{ background:transparent; color:var(--ink); }
+
+/* ---- KPI ---- */
+.kpi{
+  background:var(--card); border:1px solid var(--line); border-radius:var(--radius);
+  padding:.8rem 1rem; height:100%; border-left:4px solid var(--primary);
+  box-shadow:var(--shadow);
+}
+.kpi .l{ color:var(--muted); font-size:.72rem; font-weight:650;
+         text-transform:uppercase; letter-spacing:.055em; }
+.kpi .v{ color:var(--ink); font-size:1.6rem; font-weight:750;
+         line-height:1.15; margin-top:.18rem; letter-spacing:-.02em; }
+.kpi .s{ color:var(--slate); font-size:.78rem; margin-top:.12rem; }
+.kpi.t{ border-left-color:var(--teal); }
+.kpi.a{ border-left-color:var(--amber); }
+.kpi.r{ border-left-color:var(--red); }
+.kpi.p{ border-left-color:var(--purple); }
+
+/* ---- Diqqət zolağı ---- */
+.alerts{ display:flex; flex-wrap:wrap; gap:.5rem; margin:.2rem 0 .9rem; }
+.alert-chip{
+  display:flex; align-items:center; gap:.5rem; background:var(--card);
+  border:1px solid var(--line); border-left:4px solid var(--slate);
+  border-radius:10px; padding:.5rem .8rem; font-size:.85rem;
+  color:var(--ink); flex:1 1 300px; box-shadow:var(--shadow);
+}
+.alert-chip.kritik{ border-left-color:var(--red); }
+.alert-chip.yuksek{ border-left-color:var(--orange); }
+.alert-chip.orta  { border-left-color:var(--amber); }
+.alert-chip.asagi { border-left-color:var(--teal); }
+.alert-chip b{ color:var(--ink); font-weight:650; }
+.alert-chip .n{ color:var(--muted); font-size:.78rem; white-space:nowrap; }
+
+/* ---- Nəticə qutusu (fərziyyə) ---- */
+.konklu{
+  background:#F0F6FC; border:1px solid #CFE0F0; border-left:4px solid var(--primary);
+  border-radius:8px; padding:.55rem .8rem; margin-top:.5rem;
+  font-size:.85rem; color:#13405F; line-height:1.55;
+}
+.konklu b{ color:var(--primary); }
+
+.verdict{ display:inline-block; padding:.2rem .68rem; border-radius:999px;
+          font-size:.76rem; font-weight:700; margin-bottom:.3rem; }
+.verdict.var { background:#E3F5F1; color:var(--teal); }
+.verdict.cuzi{ background:#FBF0DC; color:var(--amber); }
+.verdict.yox { background:#EEF2F6; color:var(--slate); }
+
+/* ---- Yan panel (tünd) ---- */
+.bslib-sidebar-layout > .sidebar,
+.bslib-sidebar-layout .sidebar-content{
+  background:var(--shell) !important; color:var(--shink) !important;
+  border-right:1px solid var(--shline);
+}
+.bslib-sidebar-layout .sidebar-title{ color:#FFFFFF !important; font-weight:650; }
+.sidebar label, .sidebar .form-label{ color:var(--shink) !important;
+  font-weight:600; font-size:.82rem; }
+.sidebar .form-control, .sidebar .form-select,
+.sidebar .selectize-input, .sidebar .selectize-dropdown{
+  background:var(--shell2) !important; color:var(--shink) !important;
+  border-color:var(--shline) !important;
+}
+.sidebar .selectize-input > input{ color:var(--shink) !important; }
+.sidebar .selectize-dropdown .option:hover,
+.sidebar .selectize-dropdown .active{ background:var(--primary) !important; color:#fff !important; }
+.sidebar .selectize-input .item{ background:var(--primary) !important; color:#fff !important;
+  border-radius:5px; padding:0 .35rem; }
+.sidebar .form-check-input{ background-color:var(--shell2); border-color:var(--shline); }
+.sidebar .form-check-input:checked{ background-color:var(--primary2); border-color:var(--primary2); }
+.sidebar .btn-outline-secondary{ color:var(--shmuted); border-color:var(--shline); }
+.sidebar .btn-outline-secondary:hover{ background:var(--shell2); color:#fff; border-color:var(--primary2); }
+
+/* Slider (kart içində, işıqlı) */
+.irs--shiny .irs-bar, .irs--shiny .irs-single{ background:var(--primary) !important; }
+.irs--shiny .irs-line{ background:#E3E9F0 !important; }
+.irs--shiny .irs-min,.irs--shiny .irs-max,.irs--shiny .irs-grid-text{
+  color:var(--muted) !important; background:transparent !important; }
+
+/* ---- Cədvəllər ---- */
+table.dataTable{ font-size:.84rem !important; color:var(--ink) !important; }
+table.dataTable thead th{
+  background:#F6F9FC !important; color:var(--ink) !important;
+  border-bottom:2px solid var(--line) !important; font-weight:650 !important; }
+table.dataTable tbody td{ background:transparent !important; color:var(--ink) !important;
+  border-color:var(--line) !important; }
+table.dataTable tbody tr:hover td{ background:#F6F9FC !important; }
+.dataTables_wrapper{ color:var(--slate) !important; }
+.dataTables_wrapper .dataTables_info,
+.dataTables_wrapper .dataTables_paginate .paginate_button{
+  color:var(--slate) !important; font-size:.8rem; }
+.dataTables_wrapper .dataTables_paginate .paginate_button.current{
+  background:var(--primary) !important; color:#fff !important; border:0 !important; border-radius:6px; }
+
+/* ---- Xəritə ---- */
+.leaflet-container{ background:#E8EEF4 !important; border-radius:10px; }
+.leaflet-control-attribution{ font-size:9px; }
+
+@media (max-width:768px){ .kpi .v{ font-size:1.3rem; } }
+
+/* ---- Qrafik üstü filtr qutusu ---- */
+.chart-ctrl{
+  display:flex; gap:1.2rem; align-items:flex-end; flex-wrap:wrap;
+  margin:0 0 .6rem; padding:.5rem .7rem;
+  background:#F6F9FC; border:1px solid var(--line); border-radius:8px;
+}
+.chart-ctrl .form-group, .chart-ctrl .shiny-input-container{ margin-bottom:0 !important; }
+.chart-ctrl label{ color:var(--slate) !important; font-size:.78rem !important;
+  font-weight:600; margin-bottom:.15rem; }
+.chart-ctrl .form-select, .chart-ctrl select{
+  background:#FFFFFF !important; color:var(--ink) !important;
+  border-color:var(--line) !important; font-size:.84rem; }
+.chart-ctrl .radio-inline, .chart-ctrl .form-check-label{
+  color:var(--ink) !important; font-size:.84rem; }

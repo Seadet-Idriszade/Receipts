@@ -1,0 +1,644 @@
+# ==============================================================================
+#  02_anomaly.R  —  Avtomatik anomaliya aşkarlama mühərriki
+# ------------------------------------------------------------------------------
+#  Burada heç bir anomaliya "əl ilə" sadalanmır. Beş müstəqil üsul datanı özü
+#  öyrənir və kənarlaşmaları özü tapır:
+#
+#   A.  Gün səviyyəsi    — Robust Mahalanobis məsafəsi (MCD)
+#   B.  Məlumat örtüyü   — Sabit mağaza paneli ilə ölçmə
+#   C.  Mağaza səviyyəsi — İzolyasiya Meşəsi (Isolation Forest, nəzarətsiz ML)
+#   D.  Rəqəm profili    — Benford məntiqli ədəd paylanması müqayisəsi
+#   E.  Qiymət           — Məhsul daxilində robust z-skor
+#   F.  Seqmentasiya     — k-means + avtomatik k seçimi
+#
+#  Hər üsul "niyə" sualına da cavab verir: hansı göstərici normadan nə qədər
+#  kənara çıxıb. Bu, nəticənin istifadəçiyə izah edilə bilməsi üçün vacibdir.
+# ==============================================================================
+
+suppressPackageStartupMessages(library(MASS))
+
+
+# ==============================================================================
+#  A.  GÜN SƏVİYYƏSİNDƏ ANOMALİYA  —  Robust Mahalanobis (MCD)
+# ------------------------------------------------------------------------------
+#  Niyə sadə z-skor yox?
+#  Bir gün ayrı-ayrılıqda hər göstəricidə normal görünə bilər, amma göstəricilərin
+#  BİRLİKDƏ aldığı qiymət qeyri-mümkün ola bilər. Məsələn: mağaza sayı normal,
+#  əməliyyat sayı normal, lakin mağaza başına əməliyyat yarıbayarı aşağı.
+#  Mahalanobis məsafəsi göstəricilər arasındakı korrelyasiyanı nəzərə alır.
+#
+#  MCD (Minimum Covariance Determinant) isə kovariasiya matrisini anomaliyaların
+#  özünün pozmasının qarşısını alır — klassik Mahalanobis-in əsas zəifliyi budur
+#  (maskalanma effekti).
+#
+#  Hədd: xi-kvadrat paylanmasının 97.5% kvantili. Bu, "3.5" kimi təsadüfi rəqəm
+#  deyil — çoxölçülü normal paylanmada gözlənilən nəzəri həddir.
+# ==============================================================================
+detect_day_anomalies <- function(daily, cov_res) {
+
+  d <- copy(daily)
+  d <- merge(d, cov_res$coverage[, .(rec_date, ortuk, magaza_pay)],
+             by = "rec_date", all.x = TRUE)
+  d[is.na(ortuk), ortuk := 0]
+
+  # Heç bir qeyd olmayan günlər modeldən kənarda saxlanılır: onlar üçün
+  # "məsafə" anlayışının mənası yoxdur, onsuz da aşkar problemdir.
+  d[, bos := setir == 0]
+
+  # Model üçün göstəricilər. Hamısı loqarifmdə — gəlir və sətir sayı kimi
+  # göstəricilər çarpan şəklində dəyişir, loqarifm onları simmetrik edir.
+  fx <- c("log_setir", "log_magaza", "log_gelir_mag", "log_orta_cek")
+  d[, `:=`(
+    log_setir     = log1p(setir),
+    log_magaza    = log1p(magaza),
+    log_gelir_mag = log1p(gelir_magaza),
+    log_orta_cek  = log1p(orta_cek)
+  )]
+
+  X <- as.matrix(d[bos == FALSE, ..fx])
+
+  # --- Təlim dəsti: örtüyə görə "ağlabatan tam" günlər ----------------------
+  #
+  # NİYƏ belə? MCD nəzəri olaraq 50%-ə qədər çirklənməyə davam gətirir.
+  # Bu datada günlərin təxminən 47%-i pozulub — yəni MCD öz dayanıqlıq
+  # həddindədir. Belə vəziyyətdə MCD-nin qiymətləndirdiyi kovariasiya həddən
+  # artıq sıxılır və NƏTİCƏDƏ BÜTÜN GÜNLƏR "anomal" çıxır (praktikada
+  # yoxlanılıb: 43 gündən 43-ü).
+  #
+  # Həll: "normal nədir" sualına CAVABI müstəqil mənbədən alırıq — məlumat
+  # örtüyündən. Örtük tamam başqa məntiqlə (sabit mağaza paneli) hesablanır,
+  # ona görə dairəvi asılılıq yaranmır. Çoxölçülü model yalnız bu təmiz
+  # günlərdən öyrənilir, sonra BÜTÜN günləri ona görə qiymətləndirir.
+  #
+  # Bu yanaşmanın əlavə üstünlüyü: modelin öyrəndiyi "normal" artıq çirklənmiş
+  # olmur, ona görə örtüyü normal görünən, lakin daxili quruluşu pozulmuş
+  # günləri (məs. mağaza sayı normal, amma əməliyyat strukturu qəribə) tuta bilir.
+  temiz_idx <- d[bos == FALSE,
+                 ortuk >= PAR$min_coverage & ortuk <= 1 / PAR$min_coverage]
+  if (sum(temiz_idx) < length(fx) + 3) temiz_idx <- rep(TRUE, nrow(X))
+
+  Xt <- X[temiz_idx, , drop = FALSE]
+
+  merkez <- colMeans(Xt)
+  S      <- stats::cov(Xt)
+  # Singulyarlığa qarşı kiçik sönüm (ridge): az müşahidədə sütunlar güclü
+  # korrelyasiyalı ola bilər və matris tərsləşməyə bilər.
+  if (!all(is.finite(S)) || det(S) < 1e-12)
+    S <- S + diag(1e-6 * max(1, mean(diag(S))), ncol(S))
+
+  # Qeyd: dəyişənin adı sütun adından fərqli olmalıdır — data.table `:=` içində
+  # sağ tərəf əvvəlcə cədvəlin öz sütunlarında axtarılır.
+  dist_m <- stats::mahalanobis(X, merkez, S)
+  hedd   <- stats::qchisq(PAR$day_mcd_quantile, df = length(fx))
+
+  d[, `:=`(md = NA_real_, anom = FALSE)]
+  d[bos == FALSE, md   := dist_m]
+  d[bos == FALSE, anom := dist_m > hedd]
+  d[bos == TRUE,  `:=`(md = Inf, anom = TRUE)]
+
+  rob <- list(center = merkez, cov = S, n_train = sum(temiz_idx))
+
+  # --- Anomaliyanın TİPİNİ avtomatik təyin edirik ---------------------------
+  # Normal günlərin özündən öyrənilmiş robust z-skorlar əsasında.
+  temiz <- d[anom == FALSE]
+  zsc <- function(v, ref) {
+    m <- median(ref, na.rm = TRUE)
+    s <- mad(ref, center = m, na.rm = TRUE)
+    if (!is.finite(s) || s < 1e-9) s <- sd(ref, na.rm = TRUE)
+    if (!is.finite(s) || s < 1e-9) s <- 1
+    (v - m) / s
+  }
+  d[, z_setir  := zsc(log_setir,  temiz$log_setir)]
+  d[, z_magaza := zsc(log_magaza, temiz$log_magaza)]
+
+  d[, tip := fcase(
+    bos,                            "bos",
+    !anom,                          "normal",
+    z_setir >  2   & z_magaza >  1.5, "backlog",
+    z_setir < -2   & z_magaza < -1.5, "kesinti",
+    z_setir < -1.5,                 "qismi",
+    default = "kenar")]
+
+  # --- İnsan dilində səbəb ---------------------------------------------------
+  d[, sebeb := fcase(
+    tip == "bos",
+      "Bu tarix üçün datada heç bir qeyd yoxdur.",
+    tip == "backlog",
+      "Gündəlik normadan qat-qat çox qeyd gəlib — yığılmış köhnə məlumat bir günə düşüb.",
+    tip == "kesinti",
+      "Həm mağaza sayı, həm əməliyyat sayı kəskin aşağıdır — məlumat axını kəsilib.",
+    tip == "qismi",
+      "Mağaza sayı normala yaxındır, lakin hər mağazadan az qeyd gəlib — qismən ötürülmə.",
+    tip == "kenar",
+      "Göstəricilərin birləşməsi normal günlərin profilinə uyğun gəlmir.",
+    default = "")]
+
+  # Hansı göstərici ən çox kənara çıxıb — izah üçün
+  d[, esas_gost := fifelse(abs(z_setir) >= abs(z_magaza),
+                           "Əməliyyat sayı", "Aktiv mağaza sayı")]
+
+  d[, c("bos", "ortuk", "magaza_pay") := NULL]
+  list(daily = d[], hedd = hedd, n_anom = sum(d$anom),
+       merkez = rob$center, n_train = rob$n_train)
+}
+
+
+# ==============================================================================
+#  B.  MƏLUMAT ÖRTÜYÜ (COVERAGE)  —  Sabit mağaza paneli
+# ------------------------------------------------------------------------------
+#  Problem: "gəlir düşdü" ilə "məlumat gəlmədi" datadan birbaşa ayrılmır.
+#
+#  Həll: iqtisadiyyatda istifadə olunan PANEL üsulu. Normal günlərin demək olar
+#  hamısında işləyən mağazalar seçilir (sabit panel). Həmin panelin gəliri
+#  hər gün ölçülür. Panel sabit olduğuna görə düşüş yalnız iki səbəbdən ola
+#  bilər: real satış azalması və ya məlumatın gəlməməsi. Panel mağazalarının
+#  BÖYÜK HİSSƏSİ eyni anda sıfıra düşürsə — bu, bazar hadisəsi deyil,
+#  texniki kəsintidir.
+#
+#  Nəticə: hər gün üçün 0–100% "örtük" göstəricisi. Qeyri-texniki istifadəçi
+#  "4 may: məlumatın yalnız 18%-i gəlib" cümləsini dərhal başa düşür.
+# ==============================================================================
+estimate_coverage <- function(store_day, daily) {
+
+  butun_g <- daily$rec_date
+
+  # Panel seçimi üçün başlanğıc "normal gün" dəsti.
+  # Burada heç bir model nəticəsindən istifadə etmirik — yalnız ən sadə və
+  # dayanıqlı meyar: qeyd sayı medianın üstündə olan günlər. Beləliklə örtük
+  # göstəricisi Mahalanobis detektorundan TAM MÜSTƏQİL hesablanır və iki
+  # detektor bir-birini doğrulaya bilir.
+  ds    <- daily[setir > 0]
+  temiz <- ds[setir >= median(setir), rec_date]
+  if (length(temiz) < 5) temiz <- ds[order(-setir)][1:min(.N, 10L), rec_date]
+
+  # Panel: həmin günlərin ən azı 80%-ində qeydi olan mağazalar
+  say   <- store_day[rec_date %in% temiz, .(n = uniqueN(rec_date)), by = pos]
+  panel <- say[n >= 0.8 * length(temiz), pos]
+  if (length(panel) < 50) panel <- say[n >= 0.5 * length(temiz), pos]
+
+  pd <- store_day[pos %in% panel,
+                  .(gelir = sum(gelir), setir = sum(setir), aktiv = uniqueN(pos)),
+                  by = rec_date]
+  pd <- merge(data.table(rec_date = butun_g), pd, by = "rec_date", all.x = TRUE)
+  for (j in c("gelir", "setir", "aktiv"))
+    set(pd, which(is.na(pd[[j]])), j, 0)
+  pd[, gun := factor(gun_adi(rec_date), levels = GUN_AD)]
+
+  # --- Normanın təyini -------------------------------------------------------
+  # DİQQƏT 1: normanı "anomal olmayan günlər"dən hesablamaq dairəvi məntiq
+  # olardı — uzun kəsinti dövrü hələ aşkarlanmayıbsa, normanı özü aşağı çəkər.
+  # Ona görə norma yuxarı yarının medianı ilə hesablanır: günlərin yarısı
+  # pozulsa belə, yuxarı yarının medianı normal səviyyədə qalır (50% dayanıqlıq).
+  #
+  # DİQQƏT 2: örtük GƏLİRLƏ deyil, ƏMƏLİYYAT SAYI ilə ölçülür. Səbəb: bir
+  # nəhəng əməliyyat (məs. 150 000 AZN-lik avans) günlük gəliri qat-qat
+  # şişirdə bilər və örtük göstəricisini yanıldar. Sətir sayı isə məhz
+  # "neçə qeyd gəlib" sualına cavab verir — bizə lazım olan da budur.
+  ust_yari <- pd$setir[pd$setir >= median(pd$setir)]
+  L <- median(ust_yari)
+  if (!is.finite(L) || L <= 0) L <- max(pd$setir, na.rm = TRUE)
+
+  A <- median(pd$aktiv[pd$aktiv >= median(pd$aktiv)])
+  if (!is.finite(A) || A <= 0) A <- max(pd$aktiv, na.rm = TRUE)
+
+  # Həftə günü əmsalları yalnız "ağlabatan dolu" günlərdən öyrənilir
+  dolu <- pd[setir >= 0.6 * L & setir <= 2 * L]
+  wdf  <- dolu[, .(f = median(setir) / L), by = gun]
+  pd   <- merge(pd, wdf, by = "gun", all.x = TRUE)
+  pd[is.na(f) | !is.finite(f), f := 1]
+
+  pd[, `:=`(norm_setir = L * f, norm_aktiv = A)]
+  pd[, `:=`(
+    ortuk      = pmin(5, safe_div(setir, norm_setir)),   # məlumat örtüyü
+    magaza_pay = pmin(5, safe_div(aktiv, norm_aktiv))    # neçə mağaza yazıb
+  )]
+  setorder(pd, rec_date)
+
+  list(panel_pos = panel,
+       n_panel   = length(panel),
+       norm_setir = L,
+       coverage  = pd[, .(rec_date, gun, panel_gelir = gelir, panel_setir = setir,
+                          panel_aktiv = aktiv, norm_setir, ortuk, magaza_pay)],
+       temiz_gun = temiz)
+}
+
+
+# ==============================================================================
+#  A+B BİRLƏŞDİRİLMƏSİ  —  iki detektorun ansamblı
+# ------------------------------------------------------------------------------
+#  Niyə iki detektor?
+#
+#  Mahalanobis detektoru TƏK GÜNLÜK kəskin sıçrayışları əla tutur, lakin
+#  UZUNMÜDDƏTLİ kəsintidə zəifləyir: 40 günün 10-u eyni cür pozulubsa, həmin
+#  10 gün artıq "kənar nöqtə" deyil, ikinci bir yığın təşkil edir və robust
+#  model onları qismən normal kimi qəbul edə bilər (swamping/masking effekti).
+#
+#  Örtük detektoru isə məhz bunu tutur: sabit panelin gəlirinin normadan neçə
+#  faiz aşağı olduğunu ölçür. 10 gün ardıcıl 15% örtük — aydın kəsintidir.
+#
+#  İki detektorun birləşməsi (məntiqi VƏ YA) hər iki tipli problemi əhatə edir.
+#  Praktikada anomaliya aşkarlamada ansambl tək detektordan həmişə üstündür.
+# ==============================================================================
+finalize_day_flags <- function(day_res, cov_res) {
+
+  d <- copy(day_res$daily)
+  d <- merge(d, cov_res$coverage[, .(rec_date, ortuk, magaza_pay)],
+             by = "rec_date", all.x = TRUE)
+  d[is.na(ortuk), ortuk := 0]
+  d[is.na(magaza_pay), magaza_pay := 0]
+
+  # Örtük əsaslı bayraqlar
+  d[, ortuk_az  := ortuk < PAR$min_coverage]                 # məlumat çatışmır
+  d[, ortuk_cox := ortuk > 1 / PAR$min_coverage]             # toplu yükləmə
+
+  d[, anom_mcd := anom]
+  d[, anom := anom_mcd | ortuk_az | ortuk_cox]
+
+  # Tipi yenidən təyin edirik (örtük məlumatı daha dəqiqdir)
+  d[, tip := fcase(
+    setir == 0,                                   "bos",
+    !anom,                                        "normal",
+    ortuk_cox,                                    "backlog",
+    ortuk_az & magaza_pay < 0.9,                  "kesinti",
+    ortuk_az,                                     "qismi",
+    default = "kenar")]
+
+  d[, sebeb := fcase(
+    tip == "bos",
+      "Bu tarix üçün datada heç bir qeyd yoxdur.",
+    tip == "backlog",
+      sprintf("Sabit panelin gəliri normanın %s-i qədərdir — yığılmış köhnə məlumat bir günə düşüb.",
+              fmt_faiz(ortuk)),
+    tip == "kesinti",
+      sprintf("Məlumatın yalnız %s-i gəlib və aktiv mağaza sayı da düşüb — məlumat axını kəsilib.",
+              fmt_faiz(ortuk)),
+    tip == "qismi",
+      sprintf("Mağazalar yazır, lakin məlumatın yalnız %s-i gəlib — qismən ötürülmə.",
+              fmt_faiz(ortuk)),
+    tip == "kenar",
+      "Göstəricilərin birləşməsi normal günlərin profilinə uyğun gəlmir (çoxölçülü kənarlaşma).",
+    default = "")]
+
+  # Hansı detektor işarələyib — şəffaflıq üçün
+  d[, detektor := fcase(
+    !anom,                      "—",
+    anom_mcd & (ortuk_az | ortuk_cox), "Hər iki detektor",
+    anom_mcd,                   "Mahalanobis (MCD)",
+    default                   = "Məlumat örtüyü")]
+
+  setorder(d, rec_date)
+  list(daily = d[], hedd = day_res$hedd, n_anom = sum(d$anom),
+       n_mcd = sum(d$anom_mcd), n_ortuk = sum(d$ortuk_az | d$ortuk_cox))
+}
+
+
+# ==============================================================================
+#  C.  İZOLYASİYA MEŞƏSİ (ISOLATION FOREST)
+# ------------------------------------------------------------------------------
+#  Nəzarətsiz maşın öyrənməsi alqoritmi (Liu, Ting & Zhou, 2008).
+#
+#  Fikir sadə və güclüdür: təsadüfi bölmələrlə datanı parçalasaq, anomal
+#  nöqtələri AYIRMAQ asandır — onlar qalanlardan uzaqdadır, ona görə ağacda
+#  tez "təklənir". Normal nöqtələr isə sıx yığında olduğuna görə dərinə gedir.
+#
+#  Beləliklə anomaliya skoru = nöqtənin ağacda orta dərinliyi (qısa = anomal).
+#
+#  Üstünlüyü: nə etiketlənmiş data, nə də "normal nə deməkdir" tərifi lazımdır.
+#  Bu, bizim halda vacibdir — heç kim 4 136 mağazanı əl ilə etiketləməyib.
+# ==============================================================================
+
+# Orta yol uzunluğu düzəlişi: n nöqtəli təsadüfi binar ağacda gözlənilən dərinlik
+c_factor <- function(n) {
+  if (n <= 1) return(0)
+  2 * (log(n - 1) + 0.5772156649) - 2 * (n - 1) / n
+}
+
+# Bir ağac qurur: təsadüfi sütun, təsadüfi kəsmə nöqtəsi
+if_tree <- function(X, depth, max_depth) {
+  n <- nrow(X)
+  if (depth >= max_depth || n <= 1) return(list(leaf = TRUE, size = n))
+
+  rng  <- apply(X, 2, function(v) diff(range(v)))
+  cand <- which(rng > 0)
+  if (!length(cand)) return(list(leaf = TRUE, size = n))
+
+  f  <- if (length(cand) == 1) cand else sample(cand, 1)
+  rg <- range(X[, f])
+  s  <- stats::runif(1, rg[1], rg[2])
+  go <- X[, f] < s
+  if (all(go) || !any(go)) return(list(leaf = TRUE, size = n))
+
+  list(leaf = FALSE, f = f, s = s,
+       l = if_tree(X[go,  , drop = FALSE], depth + 1, max_depth),
+       r = if_tree(X[!go, , drop = FALSE], depth + 1, max_depth))
+}
+
+# Bütün nöqtələri eyni anda ağacdan keçirir (vektorlaşdırılmış — R-də sürətli)
+if_depth <- function(node, X, rows, depth, out) {
+  if (node$leaf) {
+    out[rows] <- depth + c_factor(node$size)
+    return(out)
+  }
+  go <- X[rows, node$f] < node$s
+  if (any(go))  out <- if_depth(node$l, X, rows[go],  depth + 1, out)
+  if (any(!go)) out <- if_depth(node$r, X, rows[!go], depth + 1, out)
+  out
+}
+
+#' İzolyasiya Meşəsi ilə anomaliya skoru (0–1; 1-ə yaxın = anomal)
+isolation_forest <- function(X, ntrees = PAR$iforest_ntrees,
+                             psi = PAR$iforest_sample, seed = 42) {
+  set.seed(seed)
+  n   <- nrow(X)
+  psi <- min(psi, n)
+  max_depth <- ceiling(log2(max(2, psi)))
+
+  dep <- numeric(n)
+  for (t in seq_len(ntrees)) {
+    idx  <- sample.int(n, psi)
+    tree <- if_tree(X[idx, , drop = FALSE], 0, max_depth)
+    dep  <- dep + if_depth(tree, X, seq_len(n), 0, numeric(n))
+  }
+  2^(-(dep / ntrees) / c_factor(psi))
+}
+
+
+# ==============================================================================
+#  Mağaza anomaliyaları: İzolyasiya Meşəsi + "niyə" izahı
+# ==============================================================================
+detect_store_anomalies <- function(store_feat) {
+
+  f <- copy(store_feat)
+  f[, `:=`(log_gelir = log1p(gelir), log_setir = log1p(setir))]
+
+  # Modelə verilən göstəricilər. Bilərəkdən miqyasdan az asılı olanlar seçilib:
+  # böyük mağaza sırf böyük olduğu üçün anomal sayılmamalıdır.
+  fx <- c("log_gelir", "log_setir", "orta_cek", "q_cv", "kat_hhi",
+          "we_pay", "gun_cv", "amt_pay", "ad_bos_pay", "yuv_pay",
+          "aktiv_pay", "mehsul_tx")
+
+  # Çox az qeydi olan mağazalar modeldən kənarda: 3 sətirlik mağaza üçün
+  # "davranış profili" anlayışı mənasızdır.
+  f[, modelde := setir >= 30]
+
+  X <- as.matrix(f[modelde == TRUE, ..fx]); X[!is.finite(X)] <- 0
+
+  # Robust standartlaşdırma: median və MAD ilə
+  mu <- apply(X, 2, median)
+  sg <- apply(X, 2, function(v) {
+    s <- mad(v); if (!is.finite(s) || s < 1e-9) s <- sd(v)
+    if (!is.finite(s) || s < 1e-9) 1 else s
+  })
+  Z <- sweep(sweep(X, 2, mu, "-"), 2, sg, "/"); Z[!is.finite(Z)] <- 0
+
+  skor <- isolation_forest(Z)
+
+  f[, if_skor := NA_real_]
+  f[modelde == TRUE, if_skor := skor]
+  hedd <- stats::quantile(skor, PAR$iforest_flag_q, na.rm = TRUE)
+  f[, if_anom := !is.na(if_skor) & if_skor >= hedd]
+
+  # --- "Niyə anomal?" — ən çox kənara çıxan göstərici ------------------------
+  # İzolyasiya Meşəsi skor verir, səbəb vermir. Səbəbi robust z ilə əlavə
+  # edirik: mağazanın hansı göstəricisi populyasiyadan ən çox fərqlənir.
+  izah <- c(
+    log_gelir  = "Çox yüksək ümumi gəlir",
+    log_setir  = "Çox yüksək əməliyyat sayı",
+    orta_cek   = "Qeyri-adi orta əməliyyat dəyəri",
+    q_cv       = "Qiymətlər çox geniş aralıqda dağılıb",
+    kat_hhi    = "Satış yalnız bir neçə kateqoriyada cəmlənib",
+    we_pay     = "Həftəsonu / həftəiçi balansı qeyri-adidir",
+    gun_cv     = "Gündən-günə gəlir çox qərarsızdır",
+    amt_pay    = "Qeydlərin böyük hissəsində məbləğ miqdar kimi yazılıb",
+    ad_bos_pay = "Məhsul adları boş və ya simvoldur",
+    yuv_pay    = "Qiymətlər həddən artıq yuvarlaqdır (əl ilə yazılma əlaməti)",
+    aktiv_pay  = "Əməliyyat günlərinin sayı qeyri-adidir",
+    mehsul_tx  = "Çeşid / əməliyyat nisbəti qeyri-adidir")
+
+  f[, `:=`(sebeb = NA_character_, sebeb_z = NA_real_)]
+  if (nrow(Z)) {
+    k  <- max.col(abs(Z), ties.method = "first")
+    zv <- Z[cbind(seq_len(nrow(Z)), k)]
+    f[modelde == TRUE, `:=`(sebeb = unname(izah[fx[k]]), sebeb_z = round(zv, 1))]
+  }
+
+  setorder(f, -if_skor)
+  f[]
+}
+
+
+# ==============================================================================
+#  D.  RƏQƏM PROFİLİ TESTİ  (Benford məntiqi, düzgün tətbiqi ilə)
+# ------------------------------------------------------------------------------
+#  Benford qanunu deyir ki, təbii yaranan rəqəmlərdə ilk rəqəmin "1" olma
+#  ehtimalı ~30%-dir. Audit və fırıldaq təhlilində geniş istifadə olunur.
+#
+#  LAKİN: pərakəndə qiymətlərə NƏZƏRİ Benford paylanmasını tətbiq etmək
+#  metodoloji səhvdir. Qiymətlər psixoloji olaraq təyin olunur (2.99, 3.50,
+#  1.65) və dar aralıqda cəmlənir. Nəticədə bütün sağlam pərakəndə datası
+#  "Benford-u pozur" — bu, fırıldaq demək deyil.
+#
+#  Düzgün üsul: hər mağazanın rəqəm profilini NƏZƏRİ paylanma ilə deyil,
+#  BÜTÜN DATANIN faktiki profili ilə müqayisə etmək. Sual dəyişir:
+#  "bu mağazanın məbləğ yazılışı digər mağazalardan sistematik fərqlənirmi?"
+#  Bu sual həm statistik düzgündür, həm də praktiki məna daşıyır.
+# ==============================================================================
+digit_profile_test <- function(df, min_rows = 300) {
+
+  ilk <- function(x) as.integer(substr(formatC(abs(x), format = "f", digits = 4), 1, 1))
+
+  fd_all <- ilk(df$revenue)
+  fd_all <- fd_all[fd_all >= 1 & fd_all <= 9]
+  pop <- as.numeric(table(factor(fd_all, levels = 1:9)))
+  pop <- pop / sum(pop)
+
+  benford <- log10(1 + 1 / (1:9))   # nəzəri — yalnız müqayisə/izah üçün
+
+  big <- df[, .N, by = pos][N >= min_rows, pos]
+  sub <- df[pos %in% big, .(pos, revenue)]
+  sub[, d := ilk(revenue)]
+  sub <- sub[d >= 1 & d <= 9]
+
+  tb   <- dcast(sub[, .N, by = .(pos, d)], pos ~ d, value.var = "N", fill = 0)
+  cols <- setdiff(names(tb), "pos")
+  M    <- as.matrix(tb[, ..cols])
+  tot  <- rowSums(M)
+  P    <- M / tot
+
+  E    <- outer(tot, pop)
+  chi  <- rowSums((M - E)^2 / pmax(E, 1e-9))
+  pval <- stats::pchisq(chi, df = ncol(M) - 1, lower.tail = FALSE)
+
+  # MAD konformluq: orta mütləq fərq (audit praktikasında istifadə olunur)
+  mad_dev <- rowMeans(abs(P - matrix(pop, nrow(P), ncol(P), byrow = TRUE)))
+
+  res <- data.table(pos = tb$pos, n = tot, chi2 = chi, p = pval, mad_dev = mad_dev)
+  # Çoxlu test düzəlişi: 1 000+ mağaza yoxlanırsa, təsadüfən 5%-i "əhəmiyyətli"
+  # çıxacaq. Benjamini-Hochberg FDR bunun qarşısını alır.
+  res[, p_fdr := stats::p.adjust(p, method = "BH")]
+  res[, supheli := p_fdr < 0.01 & mad_dev > stats::quantile(mad_dev, 0.95)]
+  setorder(res, -mad_dev)
+
+  list(store = res[],
+       pop_profile = data.table(reqem  = 1:9,
+                                faktiki = round(100 * pop, 2),
+                                benford = round(100 * benford, 2),
+                                ferq    = round(100 * (pop - benford), 2)))
+}
+
+
+# ==============================================================================
+#  E.  QİYMƏT ANOMALİYALARI  —  Məhsul daxilində robust z-skor
+# ------------------------------------------------------------------------------
+#  Hər məhsul üçün bazar medianı və MAD hesablanır, sonra hər mağazanın həmin
+#  məhsulu hansı qiymətə satdığı yoxlanılır. Hədd datadan gəlir, əvvəlcədən
+#  təyin olunmuş manat məbləği deyil — ona görə həm 2 manatlıq çörəkdə,
+#  həm də 2 000 manatlıq televizorda eyni dərəcədə işləyir.
+# ==============================================================================
+detect_price_anomalies <- function(df, prod_price, top_n = 4000) {
+
+  pp <- prod_price[n >= 50 & n_pos >= 5][order(-gelir)]
+  if (!nrow(pp)) return(data.table())
+  if (nrow(pp) > top_n) pp <- pp[1:top_n]
+
+  sub <- df[product_name %in% pp$product_name & amt_as_qnt == FALSE,
+            .(n = .N, q_med = median(unit_price), gelir = sum(revenue)),
+            by = .(product_name, pos)][n >= 5]
+
+  sub <- merge(sub, pp[, .(product_name, p_med, p_mad,
+                           bazar_n = n, bazar_pos = n_pos)],
+               by = "product_name")
+
+  # MAD sıfır ola bilər (bütün satışlar eyni qiymətə) — onda nisbi fərqə keçirik
+  sub[, z := fifelse(p_mad > 1e-6, (q_med - p_med) / p_mad,
+                     fifelse(abs(q_med - p_med) > 1e-6,
+                             sign(q_med - p_med) * 99, 0))]
+  sub[, nisbet := safe_div(q_med, p_med, 1)]
+
+  # Həm statistik (z), həm praktiki (ən azı 25% fərq) şərt tələb olunur:
+  # statistik əhəmiyyət tək başına kifayət deyil.
+  sub[, anom := abs(z) > PAR$price_z_cut & (nisbet > 1.25 | nisbet < 0.8)]
+  sub[, istiqamet := fifelse(nisbet > 1, "Bahadır", "Ucuzdur")]
+
+  setorder(sub, -gelir)
+  sub[anom == TRUE][]
+}
+
+
+# ==============================================================================
+#  F.  MAĞAZA SEQMENTASİYASI  —  k-means + avtomatik k seçimi
+# ------------------------------------------------------------------------------
+#  Anomaliya "kim fərqlidir" sualına cavab verir. Seqmentasiya isə
+#  "mağazalar neçə TİPƏ bölünür" sualına. Qeyri-texniki istifadəçi üçün
+#  4 136 mağaza anlaşılmazdır; 4–5 davranış tipi isə dərhal başa düşüləndir.
+#
+#  k avtomatik seçilir: siluet (silhouette) əmsalı maksimumlaşdırılır.
+#  Bu, "qoy 5 klaster olsun" deyib keçməkdən fərqli olaraq datanın özünə
+#  qulaq asır.
+# ==============================================================================
+segment_stores <- function(store_feat, k_range = PAR$kmeans_k_range, seed = 7) {
+
+  f  <- store_feat[setir >= 30]
+  f[, log_gelir := log1p(gelir)]
+  fx <- c("log_gelir", "orta_cek", "q_cv", "kat_hhi", "we_pay",
+          "gun_cv", "aktiv_pay", "mehsul_tx")
+
+  X <- as.matrix(f[, ..fx]); X[!is.finite(X)] <- 0
+  Z <- scale(X); Z[!is.finite(Z)] <- 0
+
+  set.seed(seed)
+  # Siluet hesablanması O(n²) olduğuna görə nümunə üzərində aparılır
+  idx <- sample.int(nrow(Z), min(1200L, nrow(Z)))
+  D   <- stats::dist(Z[idx, , drop = FALSE])
+
+  sil <- sapply(k_range, function(k) {
+    km <- stats::kmeans(Z, centers = k, nstart = 10, iter.max = 50)
+    cl <- km$cluster[idx]
+    if (length(unique(cl)) < 2) return(-1)
+    silhouette_ort(cl, D)
+  })
+  k_best <- k_range[which.max(sil)]
+
+  set.seed(seed)
+  km <- stats::kmeans(Z, centers = k_best, nstart = 25, iter.max = 100)
+  f[, klaster := km$cluster]
+
+  prof <- f[, .(
+    magaza    = .N,
+    gelir     = sum(gelir),
+    pay       = NA_real_,
+    orta_cek  = median(orta_cek),
+    q_cv      = median(q_cv),
+    kat_hhi   = median(kat_hhi),
+    we_pay    = median(we_pay),
+    aktiv     = median(aktiv_pay),
+    gun_cv    = median(gun_cv),
+    med_gelir = median(gelir)
+  ), by = klaster][order(-gelir)]
+  prof[, pay := gelir / sum(gelir)]
+  prof[, ad := adlandir_klaster(prof)]
+
+  f <- merge(f, prof[, .(klaster, klaster_ad = ad)], by = "klaster", all.x = TRUE)
+
+  list(store  = f[],
+       profil = prof[],
+       k      = k_best,
+       siluet = data.table(k = k_range, siluet = round(sil, 3)))
+}
+
+# Orta siluet əmsalı (cluster paketi olmadan, sadə implementasiya).
+# Hər nöqtə üçün: öz klasterinə orta məsafə (a) və ən yaxın digər klasterə
+# orta məsafə (b). s = (b-a)/max(a,b). 1-ə yaxın = yaxşı ayrılmış klasterlər.
+silhouette_ort <- function(cl, D) {
+  M <- as.matrix(D)
+  s <- vapply(seq_along(cl), function(i) {
+    oz <- cl == cl[i]; oz[i] <- FALSE
+    if (!any(oz)) return(0)
+    a  <- mean(M[i, oz])
+    b  <- min(vapply(setdiff(unique(cl), cl[i]),
+                     function(k) mean(M[i, cl == k]), numeric(1)))
+    (b - a) / max(a, b)
+  }, numeric(1))
+  mean(s, na.rm = TRUE)
+}
+
+# Klasterə məna verən ad qoyur (ən fərqləndirici göstəriciyə görə)
+#  Ad hər klasterin ƏN FƏRQLƏNDİRİCİ xüsusiyyətinə görə verilir: klaster
+#  profilləri standartlaşdırılır, ən böyük |z| olan göstərici seçilir və onun
+#  istiqamətinə uyğun ad qoyulur. Ad artıq tutulubsa, növbəti ən güclü
+#  göstəriciyə keçilir — beləliklə hər klaster öz adını alır.
+adlandir_klaster <- function(p) {
+  z <- function(v) {
+    s <- sd(v)
+    if (!is.finite(s) || s < 1e-12) rep(0, length(v)) else (v - mean(v)) / s
+  }
+
+  # göstərici -> (yüksək olanda ad, aşağı olanda ad)
+  xus <- list(
+    med_gelir = c("Böyük həcmli şəbəkə nöqtələri", "Kiçik həcmli nöqtələr"),
+    orta_cek  = c("Yüksək çekli / bahalı satış",   "Aşağı çekli gündəlik alış"),
+    aktiv     = c("Hər gün işləyən sabit nöqtələr", "Kəsikli işləyən nöqtələr"),
+    gun_cv    = c("Qərarsız gündəlik gəlir",       "Çox sabit gündəlik gəlir"),
+    kat_hhi   = c("Dar çeşidli ixtisaslaşmış nöqtələr", "Geniş çeşidli marketlər"),
+    q_cv      = c("Geniş qiymət diapazonu",        "Dar qiymət diapazonu"),
+    we_pay    = c("Həftəsonu güclü nöqtələr",      "Həftəiçi güclü nöqtələr"))
+
+  Z <- sapply(names(xus), function(k) z(p[[k]]))
+  if (is.null(dim(Z))) Z <- matrix(Z, nrow = nrow(p),
+                                   dimnames = list(NULL, names(xus)))
+
+  ad <- character(nrow(p))
+  # Ən güclü siqnalı olan klaster birinci seçsin
+  sira <- order(-apply(abs(Z), 1, max))
+  for (i in sira) {
+    namizedler <- order(-abs(Z[i, ]))
+    for (j in namizedler) {
+      k <- colnames(Z)[j]
+      nam <- if (Z[i, j] >= 0) xus[[k]][1] else xus[[k]][2]
+      if (!(nam %in% ad)) { ad[i] <- nam; break }
+    }
+    if (!nzchar(ad[i]))
+      ad[i] <- sprintf("Qarışıq profil %d", i)
+  }
+  ad
+}

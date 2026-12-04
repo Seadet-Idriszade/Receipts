@@ -1,0 +1,155 @@
+/* ==========================================================================
+   Satış Analitikası — tünd çərçivə + işıqlı kartlar və qrafiklər
+   ========================================================================== */
+
+:root{
+  --shell:#111C2B; --shell2:#1A2738; --shline:#2A3B52;
+  --shink:#E8EEF6; --shmuted:#93A6BD;
+
+  --bg:#F4F7FA; --card:#FFFFFF; --line:#E3E9F0;
+  --ink:#16293F; --slate:#55697F; --muted:#8296AC;
+
+  --primary:#1F6FB8; --primary2:#4D9BE0; --teal:#0E8C7D;
+  --amber:#D08705; --red:#CE3B32; --orange:#D9611C; --purple:#7152B0;
+  --radius:12px;
+  --shadow:0 1px 2px rgba(17,28,43,.06), 0 6px 18px rgba(17,28,43,.08);
+}
+
+html,body{ background:var(--bg) !important; color:var(--ink); }
+body{ font-family:"Segoe UI","Inter",system-ui,sans-serif; }
+
+/* ---- Naviqasiya (tünd) ---- */
+.navbar{
+  background:linear-gradient(90deg,#0E1826,#1A2738) !important;
+  border-bottom:1px solid var(--shline);
+  box-shadow:0 2px 10px rgba(17,28,43,.18);
+}
+.navbar-brand{ color:#FFFFFF !important; font-weight:700; letter-spacing:-.01em; }
+.navbar .nav-link{ color:var(--shmuted) !important; font-weight:500; padding:.5rem .85rem !important; }
+.navbar .nav-link:hover{ color:#FFFFFF !important; }
+.navbar .nav-link.active{ color:#FFFFFF !important; font-weight:650;
+  box-shadow:inset 0 -3px 0 var(--primary2); }
+
+/* ---- Kartlar (işıqlı) ---- */
+.card{
+  background:var(--card) !important; border:1px solid var(--line) !important;
+  border-radius:var(--radius) !important; color:var(--ink);
+  box-shadow:var(--shadow);
+}
+.card-header{
+  background:transparent !important; border-bottom:1px solid var(--line) !important;
+  color:var(--ink) !important; font-weight:650; font-size:.92rem;
+  padding:.62rem .95rem;
+}
+.card-body{ background:transparent; color:var(--ink); }
+
+/* ---- KPI ---- */
+.kpi{
+  background:var(--card); border:1px solid var(--line); border-radius:var(--radius);
+  padding:.8rem 1rem; height:100%; border-left:4px solid var(--primary);
+  box-shadow:var(--shadow);
+}
+.kpi .l{ color:var(--muted); font-size:.72rem; font-weight:650;
+         text-transform:uppercase; letter-spacing:.055em; }
+.kpi .v{ color:var(--ink); font-size:1.6rem; font-weight:750;
+         line-height:1.15; margin-top:.18rem; letter-spacing:-.02em; }
+.kpi .s{ color:var(--slate); font-size:.78rem; margin-top:.12rem; }
+.kpi.t{ border-left-color:var(--teal); }
+.kpi.a{ border-left-color:var(--amber); }
+.kpi.r{ border-left-color:var(--red); }
+.kpi.p{ border-left-color:var(--purple); }
+
+/* ---- Diqqət zolağı ---- */
+.alerts{ display:flex; flex-wrap:wrap; gap:.5rem; margin:.2rem 0 .9rem; }
+.alert-chip{
+  display:flex; align-items:center; gap:.5rem; background:var(--card);
+  border:1px solid var(--line); border-left:4px solid var(--slate);
+  border-radius:10px; padding:.5rem .8rem; font-size:.85rem;
+  color:var(--ink); flex:1 1 300px; box-shadow:var(--shadow);
+}
+.alert-chip.kritik{ border-left-color:var(--red); }
+.alert-chip.yuksek{ border-left-color:var(--orange); }
+.alert-chip.orta  { border-left-color:var(--amber); }
+.alert-chip.asagi { border-left-color:var(--teal); }
+.alert-chip b{ color:var(--ink); font-weight:650; }
+.alert-chip .n{ color:var(--muted); font-size:.78rem; white-space:nowrap; }
+
+/* ---- Nəticə qutusu (fərziyyə) ---- */
+.konklu{
+  background:#F0F6FC; border:1px solid #CFE0F0; border-left:4px solid var(--primary);
+  border-radius:8px; padding:.55rem .8rem; margin-top:.5rem;
+  font-size:.85rem; color:#13405F; line-height:1.55;
+}
+.konklu b{ color:var(--primary); }
+
+.verdict{ display:inline-block; padding:.2rem .68rem; border-radius:999px;
+          font-size:.76rem; font-weight:700; margin-bottom:.3rem; }
+.verdict.var { background:#E3F5F1; color:var(--teal); }
+.verdict.cuzi{ background:#FBF0DC; color:var(--amber); }
+.verdict.yox { background:#EEF2F6; color:var(--slate); }
+
+/* ---- Yan panel (tünd) ---- */
+.bslib-sidebar-layout > .sidebar,
+.bslib-sidebar-layout .sidebar-content{
+  background:var(--shell) !important; color:var(--shink) !important;
+  border-right:1px solid var(--shline);
+}
+.bslib-sidebar-layout .sidebar-title{ color:#FFFFFF !important; font-weight:650; }
+.sidebar label, .sidebar .form-label{ color:var(--shink) !important;
+  font-weight:600; font-size:.82rem; }
+.sidebar .form-control, .sidebar .form-select,
+.sidebar .selectize-input, .sidebar .selectize-dropdown{
+  background:var(--shell2) !important; color:var(--shink) !important;
+  border-color:var(--shline) !important;
+}
+.sidebar .selectize-input > input{ color:var(--shink) !important; }
+.sidebar .selectize-dropdown .option:hover,
+.sidebar .selectize-dropdown .active{ background:var(--primary) !important; color:#fff !important; }
+.sidebar .selectize-input .item{ background:var(--primary) !important; color:#fff !important;
+  border-radius:5px; padding:0 .35rem; }
+.sidebar .form-check-input{ background-color:var(--shell2); border-color:var(--shline); }
+.sidebar .form-check-input:checked{ background-color:var(--primary2); border-color:var(--primary2); }
+.sidebar .btn-outline-secondary{ color:var(--shmuted); border-color:var(--shline); }
+.sidebar .btn-outline-secondary:hover{ background:var(--shell2); color:#fff; border-color:var(--primary2); }
+
+/* Slider (kart içində, işıqlı) */
+.irs--shiny .irs-bar, .irs--shiny .irs-single{ background:var(--primary) !important; }
+.irs--shiny .irs-line{ background:#E3E9F0 !important; }
+.irs--shiny .irs-min,.irs--shiny .irs-max,.irs--shiny .irs-grid-text{
+  color:var(--muted) !important; background:transparent !important; }
+
+/* ---- Cədvəllər ---- */
+table.dataTable{ font-size:.84rem !important; color:var(--ink) !important; }
+table.dataTable thead th{
+  background:#F6F9FC !important; color:var(--ink) !important;
+  border-bottom:2px solid var(--line) !important; font-weight:650 !important; }
+table.dataTable tbody td{ background:transparent !important; color:var(--ink) !important;
+  border-color:var(--line) !important; }
+table.dataTable tbody tr:hover td{ background:#F6F9FC !important; }
+.dataTables_wrapper{ color:var(--slate) !important; }
+.dataTables_wrapper .dataTables_info,
+.dataTables_wrapper .dataTables_paginate .paginate_button{
+  color:var(--slate) !important; font-size:.8rem; }
+.dataTables_wrapper .dataTables_paginate .paginate_button.current{
+  background:var(--primary) !important; color:#fff !important; border:0 !important; border-radius:6px; }
+
+/* ---- Xəritə ---- */
+.leaflet-container{ background:#E8EEF4 !important; border-radius:10px; }
+.leaflet-control-attribution{ font-size:9px; }
+
+@media (max-width:768px){ .kpi .v{ font-size:1.3rem; } }
+
+/* ---- Qrafik üstü filtr qutusu ---- */
+.chart-ctrl{
+  display:flex; gap:1.2rem; align-items:flex-end; flex-wrap:wrap;
+  margin:0 0 .6rem; padding:.5rem .7rem;
+  background:#F6F9FC; border:1px solid var(--line); border-radius:8px;
+}
+.chart-ctrl .form-group, .chart-ctrl .shiny-input-container{ margin-bottom:0 !important; }
+.chart-ctrl label{ color:var(--slate) !important; font-size:.78rem !important;
+  font-weight:600; margin-bottom:.15rem; }
+.chart-ctrl .form-select, .chart-ctrl select{
+  background:#FFFFFF !important; color:var(--ink) !important;
+  border-color:var(--line) !important; font-size:.84rem; }
+.chart-ctrl .radio-inline, .chart-ctrl .form-check-label{
+  color:var(--ink) !important; font-size:.84rem; }

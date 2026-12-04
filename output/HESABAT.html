@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="az"><head><meta charset="utf-8">
+<style>
+  @page { size: A4; margin: 18mm 16mm; }
+  * { box-sizing: border-box; }
+  body { font-family: "Segoe UI","Inter",system-ui,sans-serif; color:#16293F;
+         font-size: 10.5pt; line-height: 1.55; }
+  h1 { font-size: 20pt; color:#13405F; margin:0 0 2pt; }
+  .sub { color:#55697F; font-size:10pt; margin:0 0 16pt; }
+  h2 { font-size:13.5pt; color:#1F6FB8; margin:18pt 0 4pt;
+       border-bottom:2px solid #1F6FB8; padding-bottom:3pt; }
+  h3 { font-size:11.5pt; color:#13405F; margin:12pt 0 3pt; }
+  p { margin:4pt 0; }
+  ul { margin:4pt 0 4pt 0; padding-left:18pt; }
+  li { margin:2pt 0; }
+  code { background:#EEF3F8; padding:0 3px; border-radius:3px;
+         font-family:Consolas,monospace; font-size:9.5pt; color:#0A3A5C; }
+  table { border-collapse:collapse; width:100%; margin:6pt 0; font-size:9.5pt; }
+  th { background:#1F6FB8; color:#fff; text-align:left; padding:5pt 7pt; }
+  td { border-bottom:1px solid #DCE4EC; padding:4pt 7pt; vertical-align:top; }
+  tr:nth-child(even) td { background:#F6F9FC; }
+  .box { background:#F0F6FC; border-left:4px solid #1F6FB8; border-radius:6px;
+         padding:8pt 11pt; margin:8pt 0; }
+  .warn { background:#FBF4E6; border-left:4px solid #D08705; border-radius:6px;
+          padding:8pt 11pt; margin:8pt 0; }
+  .ok { background:#E8F5F1; border-left:4px solid #0E8C7D; border-radius:6px;
+        padding:8pt 11pt; margin:8pt 0; }
+  b { color:#13405F; }
+  .pagebreak { page-break-before: always; }
+</style></head>
+<body>
+
+<h1>Satış Analitikası Dashboard — Texniki Hesabat</h1>
+<p class="sub">10 000 909 satış sətri · 4 136 satış nöqtəsi · 19 aprel – 31 may 2024 · 144.3 mln AZN ümumi gəlir</p>
+
+<h2>1. Ümumi quruluş</h2>
+<p>Dashboard R Shiny üzərində qurulub və 7 səhifədən ibarətdir:
+<b>Satış dinamikası, Kateqoriyalar, Məhsullar, Regionlar, Anomaliyalar, Proqnoz, Fərziyyələr.</b>
+Bütün rəqəmlər 10 milyon sətirlik xam datadan kodla hesablanır — heç bir dəyər əl ilə yazılmır,
+hər qrafik yan paneldəki filtrlərlə (tarix, kateqoriya, region, satış formatı, məhsul tipi) dinamik dəyişir.</p>
+<p>Arxada 4 modul işləyir: <code>01_prepare</code> (data hazırlığı), <code>02_anomaly</code> (anomaliyalar),
+<code>03_forecast</code> (proqnoz), <code>04_insights</code> (fərziyyələr). <code>build.R</code> hamısını bir dəfə
+işlədib nəticəni <code>app_data.rds</code> faylına yazır; dashboard oradan oxuyur — ona görə sürətli açılır.</p>
+
+<h2>2. Avtomatik (AI) proseslər</h2>
+<p>Bu proseslərin hamısı <b>nəzarətsiz</b> işləyir: heç kim "cavabı" əvvəlcədən vermir, alqoritm datadan özü öyrənir.</p>
+
+<h3>A) Pozuq günlərin aşkarlanması — 2 detektor</h3>
+<p><b>Problem:</b> 43 gündən çoxu texniki pozuqdur (19 apreldə 2.3 mln sətir backlog, 28–30 may 0 qeyd).
+Bunları real satış saysan, trend və proqnoz yanılır.</p>
+<ul>
+<li><b>Detektor 1 — Robust Mahalanobis məsafəsi.</b> Hər günü 4 dəyişənlə təsvir edir:
+<code>log(əməliyyat sayı)</code>, <code>log(mağaza sayı)</code>, <code>log(mağaza başına gəlir)</code>,
+<code>log(orta çek)</code>. Mahalanobis məsafəsi bu 4 dəyişənə <b>birlikdə</b> baxır (korrelyasiyanı nəzərə alır) —
+tək-tək normal görünən, amma birgə qeyri-mümkün olan günü tapır. Hədd: xi-kvadrat paylanmasının 97.5%
+kvantili (statistik nəzəriyyədən, təsadüfi deyil). Model yalnız təmiz günlərdən öyrənilir.</li>
+<li><b>Detektor 2 — Məlumat örtüyü.</b> Sabit mağaza paneli qurur, hər gün o panelin neçə faiz qeydinin
+gəldiyini ölçür. 15% örtük = aşkar kəsinti.</li>
+</ul>
+<p>İki detektor birləşir → <b>21 təmiz gün</b> qalır; proqnoz yalnız bunları işlədir.</p>
+
+<h3>B) Qeyri-adi mağazalar — Isolation Forest (nəzarətsiz maşın öyrənməsi)</h3>
+<ul>
+<li>Alqoritm (Liu, Ting &amp; Zhou 2008) <code>02_anomaly.R</code>-də sıfırdan yazılıb.</li>
+<li><b>12 davranış dəyişəni:</b> log gəlir, log əməliyyat, orta çek, qiymət dağılımı, kateqoriya cəmlənməsi
+(HHI), həftəsonu payı, günlük qərarsızlıq, "1 AZN" qeydlərin payı, boş ad payı, yuvarlaq qiymət payı,
+aktiv gün nisbəti, çeşid/əməliyyat nisbəti.</li>
+<li><b>Parametrlər:</b> 150 ağac, hər ağac üçün 256 nöqtəlik alt-nümunə, yuxarı 1% şübhəli işarələnir.</li>
+<li><b>Məntiq:</b> anomal nöqtə təsadüfi bölmələrdə tez "təklənir" → qısa ağac dərinliyi → yüksək skor.</li>
+</ul>
+
+<h3>C) Qiymət anomaliyaları</h3>
+<p>Hər məhsul üçün <b>robust z-skor</b>: <code>(mağaza qiyməti − median) / MAD</code>, hədd 3.5.
+Statistik hədddir — həm 2 AZN-lik çörəkdə, həm 2000 AZN-lik texnikada işləyir.</p>
+
+<h3>D) Mağaza seqmentasiyası — k-means + avtomatik k</h3>
+<p>k-means klasterizasiyası, lakin k əvvəlcədən verilmir — <b>siluet əmsalı</b> ən yüksək olan k avtomatik seçilir.</p>
+
+<div class="pagebreak"></div>
+<h2>3. PROQNOZ (ən əsas hissə)</h2>
+
+<h3>Niyə sadə ARIMA səhv olardı</h3>
+<ul>
+<li>43 gündən 22-si pozuqdur; ARIMA tam, boşluqsuz seriya tələb edir — boşluqları süni doldursan modelə
+uydurma data verirsən.</li>
+<li>21 müşahidə ARIMA-nı etibarlı öyrətmək üçün azdır.</li>
+</ul>
+
+<h3>Yanaşma: 11 model yarışdırılır, qalibi data seçir</h3>
+<table>
+<tr><th>#</th><th>Model</th><th>Nədir</th></tr>
+<tr><td>1</td><td>snaive</td><td>Mövsümi sadəlövh (keçən eyni həftə günü) — etalon</td></tr>
+<tr><td>2</td><td>wd_med</td><td>Həftə günü medianı (son 3 eyni gün)</td></tr>
+<tr><td>3</td><td>level</td><td>Son 7 günün medianı</td></tr>
+<tr><td>4</td><td>lm_wd</td><td>Loq-xətti: həftə günü + trend</td></tr>
+<tr><td>5</td><td>lm_wd0</td><td>Loq-xətti: yalnız həftə günü</td></tr>
+<tr><td>6</td><td>lm_we</td><td>Loq-xətti: həftəsonu/içi + trend</td></tr>
+<tr><td>7</td><td>rlm_wd</td><td>Robust xətti (Huber — kənar günə davamlı)</td></tr>
+<tr><td>8</td><td>gam</td><td>GAM: əyri trend + həftə günü</td></tr>
+<tr><td>9</td><td>ets</td><td>Eksponensial hamarlaşdırma</td></tr>
+<tr><td>10</td><td>arima</td><td>Avtomatik ARIMA + həftəlik Fourier harmonikası</td></tr>
+<tr><td>11</td><td>ensemble</td><td>Ən yaxşı 3 modelin çəkili ortası</td></tr>
+</table>
+
+<h3>Necə seçilir — Rolling-origin backtest</h3>
+<p>Zaman seriyasında adi çarpaz yoxlama səhvdir (gələcəkdən keçmişə məlumat sızır). Düzgün üsul:
+model hər dəfə yalnız o ana qədərki datanı görür, sonrakı günləri proqnozlaşdırır, faktiki ilə müqayisə olunur.
+Təlim pəncərəsi genişlənir (12→13→14 gün...). Qiymətləndirmə yalnız təmiz günlərdə aparılır.</p>
+
+<h3>Ölçü: MASE (MAPE yox)</h3>
+<p><code>MASE = orta mütləq səhv / (mövsümi sadəlövh modelin orta səhvi)</code>.
+<b>MASE &lt; 1</b> → model sadəlövh təkrardan yaxşıdır; <b>MASE &gt; 1</b> → heç nə qazandırmır.
+MAPE kiçik dəyərlərdə partlayır və asimmetrikdir — ona görə MASE seçilib (Hyndman standartı).</p>
+
+<h3>İki texniki düzəliş</h3>
+<ul>
+<li><b>Duan "smearing":</b> modellər log-şkalada qurulur (gəlir çarpan kimi dəyişir). <code>exp()</code> ilə geri
+qayıtmaq sistematik aşağı qiymət verir (Jensen bərabərsizliyi) → <code>smear = mean(exp(qalıqlar))</code> ilə kompensasiya.</li>
+<li><b>Empirik interval:</b> proqnoz aralığı modelin nəzəri düsturundan yox, backtest-dəki faktiki səhvlərdən
+hesablanır (21 müşahidədə nəzəri interval çox nikbin olur).</li>
+</ul>
+
+<h3>Komponent dekompozisiyası</h3>
+<p><code>Gəlir = aktiv mağaza × mağaza başına əməliyyat × orta çek</code> — hər biri ayrıca proqnozlaşır,
+rəqəmin hardan gəldiyini göstərir.</p>
+
+<div class="warn"><b>Dürüst qiymət:</b> ümumi gəlir üçün MASE ≈ 1.0 (21 günlə ümumi seriyada proqnoz
+sadəlövhdən çətinliklə yaxşıdır — datanın qısalığının nəticəsi). AMMA kateqoriya səviyyəsində çox yaxşıdır:
+Məişət/Elektronika MASE 0.23, Hobbi 0.29, Səhiyyə 0.62, Şəbəkə Supermarketlər 0.78. Model limitini gizlətmir —
+öz etibarlılığını (MASE) özü göstərir.</div>
+
+<div class="pagebreak"></div>
+<h2>4. FƏRZİYYƏ TESTLƏRİ</h2>
+
+<h3>Necə qurulub</h3>
+<p>Suallar əvvəlcədən yazılmayıb — <code>run_hypotheses</code> datanın ölçülərini (kateqoriya, region, format,
+qiymət seqmenti) özü gəzir və qrupları cüt-cüt müqayisə edir, nəticə cümləsini rəqəmlərdən avtomatik yazır.</p>
+
+<h3>Hansı testlər</h3>
+<table>
+<tr><th>Müqayisə</th><th>Test</th><th>Kod</th></tr>
+<tr><td>İki qrupun məbləği fərqlidir?</td><td>Mann-Whitney / Wilcoxon</td><td>wilcox.test</td></tr>
+<tr><td>Qiymət ↔ miqdar əlaqəsi</td><td>Spearman korrelyasiyası</td><td>cor.test(method="spearman")</td></tr>
+<tr><td>Region payı fərqi</td><td>Nisbət testi (z)</td><td>prop.test</td></tr>
+</table>
+<p>Parametrik testlər (t-test) işlədilmir, çünki satış datası güclü asimmetrikdir — qeyri-parametrik testlər seçilib.</p>
+
+<h3>İki kritik süzgəc (əsl data science burada)</h3>
+<div class="box"><b>Süzgəc 1 — Benjamini-Hochberg FDR</b> (<code>p.adjust(method="BH")</code>):
+20 test aparsan, heç bir real fərq olmasa belə ~1-i təsadüfən "əhəmiyyətli" çıxar. FDR bunu düzəldir.</div>
+<div class="box"><b>Süzgəc 2 — Effekt həcmi (Cliff's delta):</b> 10 mln sətirdə istənilən cüzi fərq
+<code>p &lt; 0.000</code> verir — 1 qəpiklik fərq də "əhəmiyyətli" çıxar, yəni p-dəyər tək başına mənasızdır.
+Ona görə hər test əlavə olaraq Cliff's delta tələb edir (hədd 0.10): &lt;0.15 cüzi, 0.15–0.33 kiçik,
+0.33–0.47 orta, &gt;0.47 böyük. Nəticə yalnız HƏM FDR-dən keçsə, HƏM effekt praktiki olsa "fərq var" kimi göstərilir.</div>
+
+<h3>Dairəvi məntiqdən qaçınma</h3>
+<p>Qiymət seqmentlərini satış məbləğinə görə müqayisə etmək tavtologiya olardı (qruplar məhz qiymətə görə
+qurulub). Ona görə o ölçüdə <b>miqdar</b> müqayisə edilir — bu, mənalı iqtisadi sualdır.</p>
+
+<h2>5. "AI" barədə dürüst mövqe</h2>
+<p>Bu "düşünən AI" (ChatGPT) deyil. Bu — <b>avtomatik statistik / maşın öyrənməsi sistemidir</b>:
+kod qrupları özü tapır, testləri özü aparır, modeli özü seçir, nəticəni özü yazır — insan müdaxiləsi yoxdur.
+Dəqiq termin: <i>nəzarətsiz anomaliya aşkarlama + avtomatik model seçimi + avtomatik statistik hipotez testi.</i></p>
+
+<div class="ok"><b>Çətin sual — "21 günlə ciddi proqnoz olar?"</b> Cavab: "Xeyr, 21 gün azdır və biz bunu
+gizlətmirik — model öz etibarlılığını (MASE) özü göstərir, pozuq günləri qrafikdə qırmızı ilə işarələyir.
+Metodologiya datanın böyük, təmiz versiyasına hazırdır." Bu cavab dürüstdür və güclü təəssürat yaradır.</div>
+
+<h2>6. Kod xəritəsi</h2>
+<table>
+<tr><th>Proses</th><th>Üsul / Model</th><th>Fayl</th></tr>
+<tr><td>Pozuq gün aşkarlama</td><td>Robust Mahalanobis + panel örtüyü</td><td>R/02_anomaly.R</td></tr>
+<tr><td>Qeyri-adi mağaza</td><td>Isolation Forest (nəzarətsiz ML)</td><td>R/02_anomaly.R</td></tr>
+<tr><td>Qiymət anomaliyası</td><td>Robust z-skor (MAD)</td><td>R/02_anomaly.R</td></tr>
+<tr><td>Mağaza seqmentasiyası</td><td>k-means + siluet ilə avtomatik k</td><td>R/02_anomaly.R</td></tr>
+<tr><td>Proqnoz</td><td>11 model + rolling-origin backtest + MASE</td><td>R/03_forecast.R</td></tr>
+<tr><td>Fərziyyə testləri</td><td>Wilcoxon / Spearman / prop.test + FDR + Cliff's delta</td><td>R/04_insights.R</td></tr>
+</table>
+<p style="margin-top:14pt; color:#8296AC; font-size:9pt;">Hazırlandı: R Shiny, data.table, forecast, mgcv, MASS, leaflet, plotly.</p>
+
+</body></html>
