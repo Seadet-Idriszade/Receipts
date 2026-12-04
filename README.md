@@ -1,3 +1,5 @@
+Live app: https://seadetidriszade.shinyapps.io/satis-analitikasi/
+
 # Pərakəndə Satış Kəşfiyyatı — AI əsaslı analitik dashboard
 
 10 milyon sətirlik pərakəndə tranzaksiya datası üzərində qurulmuş R Shiny
