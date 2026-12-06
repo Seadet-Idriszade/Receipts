@@ -1,0 +1,404 @@
+---
+title: "Yekun Layihe"
+author: "Seadet Idriszade"
+date: "`r format(Sys.Date(), '%d - %b - %Y')`"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    css: style.css
+---
+<script>
+   $(document).ready(function() {
+     $head = $('#header');
+     $head.prepend('<img src=\"https://www.aztu.edu.az/sub_site/assets/dist/img/logo-footerr.png\" style=\"float: right;width: 300px;\"/>')
+   });
+</script>
+  
+---
+> Setup
+
+```{r setup, include=TRUE, echo=TRUE, message=FALSE, warning=FALSE, error=FALSE}
+
+library(ggplot2)
+library(lubridate)
+library(data.table)
+library(dplyr)
+library(plotly)
+library(readxl)
+library(xlsx)
+library(kableExtra)
+library(readr)
+library(DT)
+library(RMariaDB)
+library(DBI)
+library(stringi)
+library(stringr)
+
+fp_map_clean = readRDS("C:/Users/USER/Desktop/R/fp_map.rds")
+```
+
+```{r fp_map_cleaning, include=TRUE, echo=TRUE, message=FALSE, warning=FALSE, error=FALSE}
+
+product_summary = fp_map_clean[, .N, by = .(product)][order(product)]
+
+setDT(fp_map_clean)
+fp_map_clean[, product := {
+  
+  res = stri_replace_all_fixed(product, "İ", "i")
+  res = stri_replace_all_fixed(res, "I", "ı")
+  res = stri_trans_tolower(res)
+  
+  res = stri_replace_all_regex(res, "\\bkg\\b|\\bkgr\\b|\\bkilogram\\b", "kq")
+  res = stri_replace_all_regex(res, "\\bgr\\b|\\bqr\\b|\\bg\\b|\\bgram\\b", "q")
+  res = stri_replace_all_regex(res, "\\bmg\\b", "mq")
+  
+  res = stri_replace_all_regex(res, "\\blt\\b|\\bltr\\b|\\bliter\\b", "l")
+  res = stri_replace_all_regex(res, "\\bml\\b|\\bmlt\\b", "ml")
+  res = stri_replace_all_regex(res, "\\bcl\\b", "cl")
+  
+  res = stri_replace_all_regex(res, "\\beded\\b|\\bededi\\b|\\bed\\b", "ed")
+  res = stri_replace_all_regex(res, "\\bcm\\b", "sm")
+  res = stri_replace_all_regex(res, "\\bmm\\b", "mm")
+  res = stri_replace_all_regex(res, "\\bmetr\\b|\\bmt\\b", "m")
+  
+  res = stri_replace_all_regex(res, "(\\d+)\\s*(kg|kgr|kilogram)\\b", "$1 kq")
+  res = stri_replace_all_regex(res, "(\\d+)\\s*(gr|qr|g|gram)\\b", "$1 q")
+  res = stri_replace_all_regex(res, "(\\d+)\\s*(mg)\\b", "$1 mq")
+  res = stri_replace_all_regex(res, "(\\d+)\\s*(lt|ltr|liter|l)\\b", "$1 l")
+  res = stri_replace_all_regex(res, "(\\d+)\\s*(ml|mlt)\\b", "$1 ml")
+  res = stri_replace_all_regex(res, "(\\d+)\\s*(eded|ededi|ed)\\b", "$1 ed")
+  res = stri_replace_all_regex(res, "(\\d+)\\s*(cm)\\b", "$1 sm")
+  
+  res = stri_replace_all_regex(res, "\\bldman\\b", "idman")
+  res = stri_replace_all_regex(res, "\\bcorek\\b|\\bcorekci\\b", "çörək")
+  res = stri_replace_all_regex(res, "\\bsuse\\b", "şüşə")
+  res = stri_replace_all_regex(res, "\\bcicek\\b", "çiçək")
+  res = stri_replace_all_regex(res, "\\bsampun\\b|\\bshampun\\b", "şampun")
+  res = stri_replace_all_regex(res, "\\byag\\b|\\byagi\\b", "yağ")
+  res = stri_replace_all_regex(res, "\\bhediyye\\b|\\bhediyyeli\\b", "hədiyyə")
+  res = stri_replace_all_regex(res, "\\bpendiri\\b", "pendir")
+
+  res = stri_replace_all_regex(res, "[^a-z0-9əçğöüşı\\s()\\+\\.]", " ")
+  
+  res = stri_replace_all_regex(res, "\\s+", " ")
+  res = stri_trim_both(res)
+  
+  stri_trans_toupper(res, locale = "az")
+}]
+
+setDT(fp_map_clean)
+
+fp_map_clean[, product := {
+  
+  res = stri_replace_all_fixed(product, "İ", "i")
+  res = stri_replace_all_fixed(res, "I", "ı")
+  res = stri_trans_tolower(res)
+  
+  res = stri_replace_all_regex(res, "\\bldman\\b", "idman")
+  res = stri_replace_all_regex(res, "\\bcorek\\b|\\bcorekci\\b", "çörək")
+  res = stri_replace_all_regex(res, "\\bsuse\\b", "şüşə")
+  res = stri_replace_all_regex(res, "\\bcicek\\b|\\bcicekli\\b", "çiçək")
+  res = stri_replace_all_regex(res, "\\byag\\b|\\byagi\\b", "yağ")
+  res = stri_replace_all_regex(res, "\\bsebet\\b|\\bsebeti\\b", "səbət")
+  res = stri_replace_all_regex(res, "\\bhediyye\\b|\\bhediyyeli\\b", "hədiyyə")
+  res = stri_replace_all_regex(res, "\\bpendeir\\b|\\bpendiri\\b", "pendir")
+  res = stri_replace_all_regex(res, "\\bshampun\\b|\\bsampun\\b", "şampun")
+
+  res = stri_replace_all_regex(res, "(\\d+(?:\\.\\d+)?)\\s*(kg|kgr|kilogram)\\b", "$1 kq")
+  res = stri_replace_all_regex(res, "(\\d+(?:\\.\\d+)?)\\s*(gr|qr|g|gram)\\b", "$1 q")
+  res = stri_replace_all_regex(res, "(\\d+(?:\\.\\d+)?)\\s*(mg)\\b", "$1 mq")
+  
+  res = stri_replace_all_regex(res, "(\\d+(?:\\.\\d+)?)\\s*(lt|ltr|liter|l)\\b", "$1 l")
+  res = stri_replace_all_regex(res, "(\\d+(?:\\.\\d+)?)\\s*(ml|mlt)\\b", "$1 ml")
+  
+  res = stri_replace_all_regex(res, "(\\d+)\\s*(eded|ededi|ed)\\b", "$1 ed")
+  res = stri_replace_all_regex(res, "(\\d+)\\s*(cm|sm)\\b", "$1 sm")
+  res = stri_replace_all_regex(res, "(\\d+)\\s*(mm)\\b", "$1 mm")
+  res = stri_replace_all_regex(res, "(\\d+)\\s*(mt|metr)\\b", "$1 m")
+  
+  res = stri_replace_all_regex(res, "[^a-z0-9əçğöüşı\\s()\\+\\.]", " ")
+  
+  res = stri_replace_all_regex(res, "\\s+", " ")
+  res = stri_trim_both(res)
+  
+  stri_trans_toupper(res, locale = "az")
+}]
+
+
+```
+```{r fp_rec_cleaning, include=TRUE, echo=TRUE, message=FALSE, warning=FALSE, error=FALSE}
+
+fp_receipts = readRDS("C:/Users/USER/Desktop/R/fp_receipts.rds")
+fp_rec_clean = copy(fp_receipts) 
+setDT(fp_rec_clean)
+
+fp_rec_clean[, pos := {
+
+  res = stri_replace_all_regex(pos, "\\bldman\\b", "idman")
+  res = stri_replace_all_regex(pos, "\\bIdman\\b", "idman")
+  res = stri_replace_all_regex(pos, "\\bıdman\\b", "idman")
+  res = stri_replace_all_regex(pos, "\\bIdman\\b", "idman")
+  res = stri_replace_all_fixed(res, "İ", "i")
+  res = stri_replace_all_fixed(res, "I", "ı")
+  res = stri_trans_tolower(res)
+  
+  res = stri_replace_all_fixed(res, "kıng", "king")
+  
+  res = stri_replace_all_regex(res, "\\?", "ə")
+  
+  res = stri_replace_all_regex(res, "super[ -]?market|supermarkeet", "supermarket")
+  res = stri_replace_all_regex(res, "\\bmarkeet\\b", "market")
+  res = stri_replace_all_regex(res, "ma[gğ]aza(si|sı|i)", "mağazası")
+  res = stri_replace_all_regex(res, "\\bma[gğ]aza\\b", "mağaza")
+  
+  res = stri_replace_all_regex(res, "ticaret|ticarət", "ticarət")
+  res = stri_replace_all_regex(res, "subicare|subicarə", "subicarə")
+  
+  res = stri_replace_all_regex(res, "[[:punct:]]", " ")
+  res = stri_replace_all_regex(res, "\\s+", " ")
+  res = stri_trim_both(res)
+  
+  stri_trans_toupper(res, locale = "az")
+}]
+
+
+setDT(fp_rec_clean)
+
+fp_rec_clean[, rec_id := {
+  
+
+  prefix = fifelse(stri_detect_fixed(pos, "AL MARKET"), 
+                    "AL", 
+                    stri_sub(pos, 1, 3))
+  
+  prefix = stri_replace_all_regex(prefix, "[[:punct:]\\s]", "")
+  
+  prefix = stri_trans_toupper(prefix, locale = "az")
+  
+  paste0(prefix, "_", seq_len(.N))
+}]
+
+print(head(fp_rec_clean[, .(pos, rec_id)], 20))
+
+setDT(fp_rec_clean)
+
+fp_rec_clean[, product_name := {
+  
+  res = stri_replace_all_fixed(product_name, "İ", "i")
+  res = stri_replace_all_fixed(res, "I", "ı")
+  res = stri_trans_tolower(res)
+  
+  res = stri_replace_all_regex(res, "\\bkg\\b", "kq")
+  res = stri_replace_all_regex(res, "\\blt\\b|\\bltr\\b", "l")
+  res = stri_replace_all_regex(res, "\\bgr\\b", "q")
+  
+  res = stri_replace_all_regex(res, "\\bkg\\b|\\bkgr\\b|\\bkilogram\\b", "kq")
+  res = stri_replace_all_regex(res, "\\bgr\\b|\\bqr\\b|\\bg\\b|\\bgram\\b", "q")
+  res = stri_replace_all_regex(res, "\\bmg\\b", "mq")
+  
+  res = stri_replace_all_regex(res, "\\blt\\b|\\bltr\\b|\\bliter\\b", "l")
+  res = stri_replace_all_regex(res, "\\bml\\b|\\bmlt\\b", "ml")
+  res = stri_replace_all_regex(res, "\\bcl\\b", "cl")
+  
+  res = stri_replace_all_regex(res, "\\beded\\b|\\bededi\\b|\\bed\\b", "ed")
+  res = stri_replace_all_regex(res, "\\bcm\\b", "sm")
+  res = stri_replace_all_regex(res, "\\bmm\\b", "mm")
+  res = stri_replace_all_regex(res, "\\bmetr\\b|\\bmt\\b", "m")
+  
+  res = stri_replace_all_regex(res, "(\\d+)\\s*(kg|kgr|kilogram)\\b", "$1 kq")
+  res = stri_replace_all_regex(res, "(\\d+)\\s*(gr|qr|g|gram)\\b", "$1 q")
+  res = stri_replace_all_regex(res, "(\\d+)\\s*(mg)\\b", "$1 mq")
+  res = stri_replace_all_regex(res, "(\\d+)\\s*(lt|ltr|liter|l)\\b", "$1 l")
+  res = stri_replace_all_regex(res, "(\\d+)\\s*(ml|mlt)\\b", "$1 ml")
+  res = stri_replace_all_regex(res, "(\\d+)\\s*(eded|ededi|ed)\\b", "$1 ed")
+  res = stri_replace_all_regex(res, "(\\d+)\\s*(cm)\\b", "$1 sm")
+  
+  res = stri_replace_all_regex(res, "\\bldman\\b", "idman")
+  res = stri_replace_all_regex(res, "\\bcorek\\b", "çörək")
+  res = stri_replace_all_regex(res, "\\bsuse\\b", "şüşə")
+  res = stri_replace_all_regex(res, "\\bsise\\b", "şüşə")
+  res = stri_replace_all_regex(res, "\\bcicek\\b", "çiçək")
+  res = stri_replace_all_regex(res, "\\bsuni\\b", "süni")
+  res = stri_replace_all_regex(res, "\\byag\\b", "yağ")
+  res = stri_replace_all_regex(res, "\\bsebet\\b", "səbət")
+  res = stri_replace_all_regex(res, "\\bpendir\\b", "pendir")
+  res = stri_replace_all_regex(res, "[^a-z0-9əçğöüşı\\s()\\+]", " ")
+  res = stri_replace_all_regex(res, "\\s+", " ")
+  res = stri_trim_both(res)
+
+  stri_trans_toupper(res, locale = "az")
+}]
+
+
+library(stringi)
+
+fp_rec_clean[, product_name := stri_trans_toupper(product_name, locale = "az")]
+
+unique_products <- stri_sort(unique(fp_rec_clean$product_name), locale = "az")
+View(head(unique_products, 200))
+
+
+library(data.table)
+
+setDT(fp_rec_clean)
+
+fp_rec_clean[, `:=`(
+  period = as.numeric(format(rec_date, "%Y%m")),
+  
+  revenue = qnt * unit_price
+)]
+
+
+fp_rec_clean[, product_name := {
+  
+  res = stri_replace_all_fixed(product_name, "İ", "i")
+  res = stri_replace_all_fixed(res, "I", "ı")
+  res = stri_trans_tolower(res)
+  
+  res = stri_replace_all_regex(res, "\\bldman\\b", "idman")
+  res = stri_replace_all_regex(res, "\\bcorek\\b|\\bcorekci\\b", "çörək")
+  res = stri_replace_all_regex(res, "\\bsuse\\b", "şüşə")
+  res = stri_replace_all_regex(res, "\\bcicek\\b|\\bcicekli\\b", "çiçək")
+  res = stri_replace_all_regex(res, "\\byag\\b|\\byagi\\b", "yağ")
+  res = stri_replace_all_regex(res, "\\bsebet\\b|\\bsebeti\\b", "səbət")
+  res = stri_replace_all_regex(res, "\\bhediyye\\b|\\bhediyyeli\\b", "hədiyyə")
+  res = stri_replace_all_regex(res, "\\bpendeir\\b|\\bpendiri\\b", "pendir")
+  res = stri_replace_all_regex(res, "\\bshampun\\b|\\bsampun\\b", "şampun")
+  
+  res = stri_replace_all_regex(res, "(\\d+(?:\\.\\d+)?)\\s*(kg|kgr|kilogram)\\b", "$1 kq")
+  res = stri_replace_all_regex(res, "(\\d+(?:\\.\\d+)?)\\s*(gr|qr|g|gram)\\b", "$1 q")
+  res = stri_replace_all_regex(res, "(\\d+(?:\\.\\d+)?)\\s*(mg)\\b", "$1 mq")
+  
+  res = stri_replace_all_regex(res, "(\\d+(?:\\.\\d+)?)\\s*(lt|ltr|liter|l)\\b", "$1 l")
+  res = stri_replace_all_regex(res, "(\\d+(?:\\.\\d+)?)\\s*(ml|mlt)\\b", "$1 ml")
+  
+  res = stri_replace_all_regex(res, "(\\d+)\\s*(eded|ededi|ed)\\b", "$1 ed")
+  res = stri_replace_all_regex(res, "(\\d+)\\s*(cm|sm)\\b", "$1 sm")
+  res = stri_replace_all_regex(res, "(\\d+)\\s*(mm)\\b", "$1 mm")
+  res = stri_replace_all_regex(res, "(\\d+)\\s*(mt|metr)\\b", "$1 m")
+  
+  res = stri_replace_all_regex(res, "[^a-z0-9əçğöüşı\\s()\\+\\.]", " ")
+  
+  res = stri_replace_all_regex(res, "\\s+", " ")
+  res = stri_trim_both(res)
+  
+  stri_trans_toupper(res, locale = "az")
+}]
+
+```
+
+```{r fp_rec_cleaning, include=TRUE, echo=TRUE, message=FALSE, warning=FALSE, error=FALSE}
+
+saveRDS(fp_map_clean, "fp_map_clean.rds")
+saveRDS(fp_rec_clean, "fp_rec_clean.rds")
+saveRDS(fp_final, "fp_final.rds") 
+
+setDT(fp_rec_clean)
+setDT(fp_map_clean)
+
+fp_map_fixed = fp_map_clean %>%
+  group_by(product, period) %>%
+  summarise(
+    product_type = first(product_type),
+    profit_margin = mean(profit_margin, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+fp_final = fp_rec_clean %>%
+  left_join(
+    fp_map_fixed,
+    by = c("product_name" = "product",
+           "period" = "period")
+  )
+
+```
+
+```{r fp_rec_cleaning, include=TRUE, echo=TRUE, message=FALSE, warning=FALSE, error=FALSE}
+
+fp_final[is.na(product_type), product_type := "QEYD OLUNMAYIB"]
+
+head(fp_final)
+
+
+library(data.table)
+library(stringi)
+
+setDT(fp_map_clean)
+setDT(fp_rec_clean)
+
+clean_logic = function(x) {
+  res = stri_replace_all_fixed(x, "?", "ə")
+  res = stri_replace_all_fixed(res, "İ", "i")
+  res = stri_replace_all_fixed(res, "I", "ı")
+  res = stri_trans_tolower(res)
+  
+  res = stri_replace_all_regex(res, "(\\d+(?:\\.\\d+)?)\\s*(kg|kgr|kilogram)\\b", "$1 kq")
+  res = stri_replace_all_regex(res, "(\\d+(?:\\.\\d+)?)\\s*(gr|qr|g|gram)\\b", "$1 q")
+  res = stri_replace_all_regex(res, "(\\d+(?:\\.\\d+)?)\\s*(lt|ltr|liter|l)\\b", "$1 l")
+  res = stri_replace_all_regex(res, "(\\d+(?:\\.\\d+)?)\\s*(ml|mlt)\\b", "$1 ml")
+  res = stri_replace_all_regex(res, "(\\d+)\\s*(eded|ededi|ed)\\b", "$1 ed")
+  res = stri_replace_all_regex(res, "(\\d+)\\s*(cm|sm)\\b", "$1 sm")
+  
+  res = stri_replace_all_regex(res, "\\bshampun\\b|\\bsampun\\b", "şampun")
+  res = stri_replace_all_regex(res, "\\bsh\\b", "ş")
+  res = stri_replace_all_regex(res, "\\bch\\b", "ç")
+  res = stri_replace_all_regex(res, "\\bduyu\\b", "düyü")
+  res = stri_replace_all_regex(res, "\\bsud\\b", "süd")
+  res = stri_replace_all_regex(res, "\\bsise\\b", "şüşə")
+  res = stri_replace_all_regex(res, "\\bcay\\b", "çay")
+  res = stri_replace_all_regex(res, "\\bsokolad\\b|\\bchokolad\\b", "şokolad")
+  res = stri_replace_all_regex(res, "\\bcorek\\b", "çörək")
+  res = stri_replace_all_regex(res, "\\bcoreyi\\b", "çörəyi")
+  res = stri_replace_all_regex(res, "\\btursusu\\b|\\btursu\\b", "turşusu")
+  res = stri_replace_all_regex(res, "\\bteze\\b", "təzə")
+  res = stri_replace_all_regex(res, "\\btoyuq\\b", "toyuq")
+  res = stri_replace_all_regex(res, "\\baciq\\b", "açıq")
+  res = stri_replace_all_regex(res, "\\balbali\\b", "albalı")
+  res = stri_replace_all_regex(res, "\\bsaftali\\b", "şaftalı")
+  res = stri_replace_all_regex(res, "\\bkesmik\\b", "kəsmik")
+  res = stri_replace_all_regex(res, "\\bpndr\\b", "pendir")
+  res = stri_replace_all_regex(res, "\\byag\\b|\\byagi\\b", "yağ")
+  res = stri_replace_all_regex(res, "\\bsire\\b|\\bsiresi\\b", "şirəsi")
+  res = stri_replace_all_regex(res, "\\bmeyve\\b", "meyvə")
+  res = stri_replace_all_regex(res, "\\bterevez\\b", "tərəvəz")
+  res = stri_replace_all_regex(res, "\\bhinduska\\b", "hinduşka")
+  res = stri_replace_all_regex(res, "\\bldman\\b", "idman")
+  
+  res = stri_replace_all_regex(res, "[^a-z0-9əçğöüşı\\s()\\+\\.]", " ")
+  
+  res = stri_trim_both(stri_replace_all_regex(res, "\\s+", " "))
+  
+  stri_trans_toupper(res, locale = "az")
+}
+
+fp_map_clean[, product := clean_logic(product)]
+fp_rec_clean[, product_name := clean_logic(product_name)]
+
+head(fp_map_clean$product, 10)
+head(fp_rec_clean$product_name, 10)
+
+saveRDS(fp_map_clean, "fp_map_clean.rds")
+saveRDS(fp_rec_clean, "fp_rec_clean.rds")
+saveRDS(fp_final, "fp_final.rds") 
+
+
+
+fp_final <- fp_final %>%
+  mutate(pos = toupper(pos)) %>% 
+  mutate(pos = str_replace_all(pos, c(
+    "Ə" = "E",
+    "İ" = "I",
+    "Ş" = "S",
+    "Ç" = "C",
+    "Ğ" = "G",
+    "Ö" = "O",
+    "Ü" = "U"
+  ))) %>%
+  mutate(pos = str_squish(pos))
+
+library(readr)
+
+unikal_poslar <- data.frame(pos = unique(fp_final$pos))
+write_excel_csv(unikal_poslar, "unikal_poslar.csv")
+```
